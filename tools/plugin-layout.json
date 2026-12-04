@@ -1,0 +1,58 @@
+[
+  {
+    "header": "plunge_grip.h",
+    "name": "grip_117",
+    "format": "f",
+    "count": 630,
+    "offset": 9480
+  },
+  {
+    "header": "plunge_grip.h",
+    "name": "grip_118",
+    "format": "f",
+    "count": 371,
+    "offset": 12000
+  },
+  {
+    "header": "plunge_grip.h",
+    "name": "grip_119",
+    "format": "f",
+    "count": 861,
+    "offset": 13484
+  },
+  {
+    "header": "rise_lift.h",
+    "name": "scaling_height",
+    "format": "f",
+    "count": 65,
+    "offset": 17436
+  },
+  {
+    "header": "rush_flash.h",
+    "name": "burst_spans",
+    "format": "B",
+    "count": 2752,
+    "offset": 6344
+  },
+  {
+    "header": "rush_flash.h",
+    "name": "streak_spans",
+    "format": "B",
+    "count": 384,
+    "offset": 9096
+  },
+  {
+    "header": "rush_flash.h",
+    "name": "glow_spans",
+    "format": "B",
+    "count": 744,
+    "offset": 5600
+  },
+  {
+    "header": "rush_flash.h",
+    "name": "halo_spans",
+    "format": "B",
+    "count": 3288,
+    "offset": 2312
+  }
+]

@@ -1,0 +1,1280 @@
+#include "rush_routes.h"
+#include "rush_settings.h"
+#include "rush_timing.h"
+#include "rise_lift.h"
+#include "plunge_grip.h"
+#include "rush_flash.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct { uint16_t major, minor, patch; char name[64]; } ForgeInfo;
+typedef struct {
+    uint32_t address, size;
+    void *replacement, *previous;
+    bool enabled;
+} ForgePatch;
+typedef struct {
+    void *target, *detour, *previous, *context, **cell;
+    bool has_context;
+} ForgeHook;
+
+extern uint32_t forge_mem_getMainTextAddr(void);
+extern ForgePatch forge_patch_create(uint32_t, const void *, uint32_t, bool);
+extern void forge_patch_disable(ForgePatch *);
+extern void forge_patch_destroy(ForgePatch *);
+extern ForgeHook forge_hook_create(void *, void *, void **);
+extern int forge_log(int, const char *, ...);
+extern bool forge_input_isDown(unsigned);
+typedef struct { float x, y; } ImVec2;
+typedef struct { unsigned id, flags; ImVec2 pos, size; } ImGuiViewport;
+extern ImGuiViewport *igGetMainViewport(void);
+extern void *igGetForegroundDrawList_Nil(void);
+extern void ImDrawList_AddCircleFilled(void *, ImVec2 center, float radius, unsigned color, int segments);
+extern void ImDrawList_AddQuadFilled(void *, ImVec2 a, ImVec2 b, ImVec2 c, ImVec2 d, unsigned color);
+
+typedef unsigned (*ActionRequest)(uintptr_t player, unsigned type, unsigned action, unsigned flags);
+typedef unsigned (*ActionUpdate)(uintptr_t player, unsigned, unsigned, unsigned);
+typedef void (__attribute__((pcs("aapcs-vfp"))) *MotionRequest)(
+    uintptr_t player, unsigned layer, unsigned motion, unsigned flags, float blend, float start, float speed
+);
+
+enum {
+    SNS_VTABLE = 0x0194a354,
+    REQUEST_SLOT = 0x2f8,
+    UPDATE_SLOT = 0x324,
+    NATIVE_REQUEST = 0x4ab670,
+    NATIVE_UPDATE = 0x1369a7c,
+    NATIVE_MOTION = 0x4a1d8c,
+    NATIVE_MOTION_PREPARE = 0x482fd8,
+    NATIVE_OPEN_HIT = 0x4b7240,
+    NATIVE_MONSTER_DAMAGE = 0x370968,
+    NATIVE_MOUNT_BUILDUP = 0x29dbf8,
+    NATIVE_FLOOR_UPDATE = 0x4e846c,
+    MONSTER_MANAGER = 0x1a51fe0,
+    PL_STEP = 0x1c,
+    PL_HEADING = 0xfec,
+    PL_STICK_MAGNITUDE = 0x1410,
+    PL_DESIRED_HEADING = 0x14a0,
+    PL_POSITION = 0x40,
+    PL_VELOCITY = 0x1010,
+    PL_GRAVITY = 0x1024,
+    PL_FLOOR_Y = 0x10f0,
+    PL_AIR_MODE = 0x2505,
+    PL_AIR_TAG = 0x2ed3,
+    PL_EQUIPMENT = 0x13c4,
+    PL_LOCAL_FLAGS = 0x13cc,
+    PL_HP = 0x13d6,
+    PL_ZONE = 0x1054,
+    PL_COMMAND_TABLE = 0x24a8,
+    PL_COMMAND_TABLE_ID = 0x24ac,
+    PL_ACTION_TYPE = 0x2506,
+    PL_ACTION = 0x250a,
+    PL_MOTION = 0x4b4,
+    PL_MOTION_FLAGS = 0x4b6,
+    PL_MOTION_FRAME = 0x500,
+    PL_POSE_RATE = 0x50c,
+    PL_MOTION_RATE = 0x14b0,
+    PL_HIT_ACTIVE = 0x3025,
+    PL_HIT_POINT = 0x3040,
+    PL_HIT_ID = 0x3054,
+    PL_HIT_MV = 0x3058,
+    PL_HIT_STUN = 0x3076,
+    PL_HIT_WAIT = 0x307c,
+    PL_HIT_DURATION = 0x3080,
+    PL_HIT_SHAPE = 0x30a8,
+    PL_HIT_CONTACT_PART = 0x30cc,
+    PL_HIT_CONTACT_ACTOR = 0x30d0,
+    PL_HIT_CONTACT_TYPE = 0x30d4,
+    PL_HIT_MOUNT_INDEX = 0x30bf,
+    PL_STYLE = 0x4d9,
+    STYLE_VALOR = 5,
+    WEAPON_ACTION = 0x10,
+    VALOR_BACKHOP = 56,
+    VALOR_BACKHOP_ALT = 61,
+    VALOR_BACKHOP_TABLE = 2049,
+    VALOR_BACKHOP_X = 58,
+    VALOR_RETURN = 59,
+    PRIVATE_ACTION = 250,
+    BUTTON_X = 2,
+    BUTTON_A = 0,
+    BUTTON_B = 1
+};
+
+static ActionRequest original_request;
+static ForgePatch request_patch;
+
+static uint32_t read32(uintptr_t address) { return *(const volatile uint32_t *)address; }
+static uint16_t read16(uintptr_t address) { return *(const volatile uint16_t *)address; }
+static uint8_t read8(uintptr_t address) { return *(const volatile uint8_t *)address; }
+
+static bool local_valor_sns(uintptr_t player)
+{
+    if (!player || read32(player) != SNS_VTABLE || !(read32(player + PL_LOCAL_FLAGS) & 1))
+        return false;
+    const uintptr_t equipment = read32(player + PL_EQUIPMENT);
+    return equipment && read8(equipment + PL_STYLE) == STYLE_VALOR && read16(player + PL_HP) > 0;
+}
+
+#if defined(VALOR_RUSH_BIND_TEST) || defined(VALOR_RUSH_GROUND_TEST)
+/* This build exercises the carrier with a native animation for development. */
+#ifndef VALOR_RUSH_TEST_MOTION
+#define VALOR_RUSH_TEST_MOTION 5006
+#endif
+static ActionUpdate original_update;
+static ForgePatch update_patch;
+static uintptr_t actor;
+static unsigned zone;
+static bool bound;
+static RushState rush;
+
+#if defined(VALOR_RUSH_GROUND_TEST)
+typedef struct {
+    unsigned frame, slot;
+    float start, speed;
+} RushMotion;
+
+/* Free w01 slots populated by build_motion_bank.py; stage time uses 60 Hz source frames. */
+static const RushMotion rush_poses[][3] = {
+    [RUSH_ENTRY_SLASH] = {{0, 220, 0, 1}},
+    [RUSH_FIRST] = {{0, 222, 0, 1}},
+    [RUSH_SECOND] = {{0, 223, 0, 1}},
+    [RUSH_THRUST] = {{0, 224, 0, 1}},
+    [RUSH_SCALING_SLASH] = {{0, 225, 0, 1}, {40, 226, 0, 1}},
+    [RUSH_JUMPING_SLASH] = {{0, 227, 0, 1}, {74, 228, 0, 1}},
+    [RUSH_FALLING_BASH] = {{0, 229, 0, 1.2f}, {66, 230, 0, 1}},
+    [RUSH_PLUNGING_THRUST] = {{0, 234, 0, 1}, {89, 235, 0, 1}},
+    [RUSH_LATCH_AND_EJECT] = {{0, 238, 0, 1.18f}},
+};
+
+static struct {
+    float frame, queued_at, thrust_contact_frame;
+    unsigned pose, hit, buttons;
+    uint16_t attack_id;
+    uintptr_t thrust_target, applied_mount[10];
+    float anchor[3], saved_gravity, takeoff_y;
+    int anchor_bone;
+    uint16_t stage_heading, air_heading;
+    bool air_heading_queued, air_heading_locked;
+    float ready_blend_at, last_air_height;
+    bool b_down, roll;
+    RushInput air_queue;
+    uint8_t saved_air_mode, saved_air_tag;
+    bool collider_open, began, cue_played, air, landed, point_valid, attached, launched;
+} ground;
+static struct {
+    uintptr_t player;
+    unsigned buttons, neutral_heading, heading;
+    bool queued, stick;
+} hop;
+typedef struct { uintptr_t bank, request; } RushCue;
+static RushCue timing_sound, precision_sound;
+enum { PRECISION_FLASH_FRAMES = 30 };
+static float cue_remaining, recovery_age;
+static bool recovering, precise_flash;
+static bool plunge_contact;
+static float plunge_next;
+static volatile unsigned cue_opacity;
+static float cue_x, cue_y;
+static bool cue_visible;
+static void project_cue(uintptr_t camera);
+static void (*original_camera)(uintptr_t);
+
+typedef void (*MonsterDamage)(uintptr_t, uintptr_t, uintptr_t, const float *,
+                              uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+typedef void (*MountBuildup)(uintptr_t, uintptr_t, unsigned, unsigned);
+static MonsterDamage original_monster_damage;
+static MountBuildup original_mount_buildup;
+static ActionUpdate original_floor;
+static uintptr_t mount_context_target;
+static struct MountRemainder {
+    uintptr_t target;
+    unsigned zone;
+    unsigned sixths;
+} mount_remainders[10];
+
+static float read_float(uintptr_t at) { return *(const volatile float *)at; }
+static void write_float(uintptr_t at, float value) { *(volatile float *)at = value; }
+static void write16(uintptr_t at, uint16_t value) { *(volatile uint16_t *)at = value; }
+static void write8(uintptr_t at, uint8_t value) { *(volatile uint8_t *)at = value; }
+
+static unsigned held_buttons(void)
+{
+    return (forge_input_isDown(BUTTON_X) ? 1 : 0) | (forge_input_isDown(BUTTON_A) ? 2 : 0);
+}
+
+static bool stick_active(uintptr_t player)
+{
+    return (int16_t)read16(player + PL_STICK_MAGNITUDE) > 49;
+}
+
+static uint16_t stick_heading(uintptr_t player)
+{
+    return (uint16_t)((unsigned (*)(uintptr_t))0x47f5d0)(player);
+}
+
+static void face_heading(uintptr_t player, uint16_t heading)
+{
+    *(volatile uint32_t *)(player + PL_HEADING) = heading;
+    *(volatile uint32_t *)(player + PL_DESIRED_HEADING) = heading;
+}
+
+/* All three hits of the first X share a single aim allowance. Sample only
+ * during a wind-up, relative to the facing at the start of this X stage. */
+static void aim_ground(uintptr_t player, const RushGroundTiming *timing)
+{
+    uint8_t count;
+    rush_hits(rush, &count);
+    if (ground.hit >= count || !stick_active(player)) return;
+    if (ground.hit) {
+        const RushHitWindow *last = &timing->hits[ground.hit - 1];
+        if (ground.frame < last->first_frame + last->frames) return;
+    }
+    int turn = (int16_t)(stick_heading(player) - ground.stage_heading);
+    const int limit = 3277; /* 18 degrees in GU yaw units */
+    if (turn > limit) turn = limit;
+    if (turn < -limit) turn = -limit;
+    face_heading(player, ground.stage_heading + turn);
+}
+
+static void load_cue(RushCue *cue, const char *path)
+{
+    if (cue->request) return;
+    if (!cue->bank) {
+        const uintptr_t manager = read32(0x2326a64);
+        if (!manager) return;
+        cue->bank = ((uintptr_t (*)(uintptr_t,uintptr_t,const char *,unsigned))read32(read32(manager)+0x30))(
+            manager, 0x2324df0, path, 1);
+    }
+    if (!cue->bank || !(read8(cue->bank+0x50)&1) || read32(cue->bank+0x68)!=3) return;
+    const uintptr_t objects = read32(cue->bank+0x64);
+    if (!objects) return;
+    for (unsigned i=0;i<3;++i) {
+        const uintptr_t object = read32(objects+4*i);
+        if (object && read32(object)==0x1994210 && (read8(object+0x50)&1) && read32(object+0x68)==1)
+            cue->request = object;
+    }
+}
+
+static bool play_cue(uintptr_t player, const RushCue *cue)
+{
+    const uintptr_t manager = read32(0x1a96f5c);
+    if (!manager || !cue->request) return false;
+    ((void (*)(uintptr_t,unsigned,uintptr_t,unsigned,uintptr_t,uintptr_t,uintptr_t))0x6ee980)(
+        manager,read8(player+0x111a)?13:12,cue->request,0,player,player+PL_POSITION,player);
+    return true;
+}
+
+static void flash_cue(uintptr_t player)
+{
+    precise_flash = false;
+    cue_remaining = 20;
+    cue_opacity = 255;
+    if (play_cue(player, &timing_sound))
+        forge_log(1,"[valor-rush] charge cue played");
+}
+
+static RushInput pressed_button(void)
+{
+    const unsigned previous = ground.buttons;
+    ground.buttons = held_buttons();
+    return (ground.buttons & ~previous) ? (RushInput)ground.buttons : RUSH_NO_INPUT;
+}
+
+static bool own_collider(uintptr_t player)
+{
+    return ground.collider_open && read16(player + PL_HIT_ID) == ground.attack_id;
+}
+
+static void close_hit(uintptr_t player)
+{
+    if (own_collider(player))
+        write8(player + PL_HIT_ACTIVE, 0);
+    ground.collider_open = false;
+}
+
+static uintptr_t monster_data(uintptr_t target)
+{
+    const uintptr_t manager = read32(MONSTER_MANAGER);
+    if (!target || !manager)
+        return 0;
+    for (unsigned slot = 0; slot < 10; ++slot) {
+        if (read32(manager + 0x1c + 4 * slot) == target) {
+            const uintptr_t data = read32(target + 0x1428);
+            if (data && read16(data + 0x1b6) < 10000 && read8(target + PL_ZONE) == zone)
+                return data;
+            break;
+        }
+    }
+    return 0;
+}
+
+static uintptr_t contact_monster(uintptr_t player)
+{
+    if (!own_collider(player) || read8(player + PL_HIT_CONTACT_TYPE) != 1 ||
+        !read32(player + PL_HIT_CONTACT_PART))
+        return 0;
+    const uintptr_t target = read32(player + PL_HIT_CONTACT_ACTOR);
+    return monster_data(target) ? target : 0;
+}
+
+static const float *bone_matrix(uintptr_t monster, int bone)
+{
+    const uintptr_t vt = read32(monster);
+    const uintptr_t slot = bone < 0 ? 0x54 : 0xd0;
+    return ((const float *(*)(uintptr_t, int))read32(vt + slot))(monster, bone);
+}
+
+/* Sample only the local hunter's camera. Use the native non-jittered HUD transforms. */
+static void sample_camera(uintptr_t camera)
+{
+    original_camera(camera);
+    if (actor && cue_opacity && read32(camera + 0x85c) == actor)
+        project_cue(camera);
+}
+
+static void project_cue(uintptr_t camera)
+{
+    cue_visible = false;
+    const float *hand = bone_matrix(actor, 0);
+    if (!hand)
+        return;
+    float view[16] __attribute__((aligned(16))), proj[16] __attribute__((aligned(16)));
+    ((void (*)(uintptr_t, float *))0x21c380)(camera, view);
+    ((void (*)(uintptr_t, float *))0x21c3a0)(camera, proj);
+    const float *p = hand + 12;
+    float eye[4];
+    for (unsigned i = 0; i < 4; ++i)
+        eye[i] = p[0]*view[i] + p[1]*view[4+i] + p[2]*view[8+i] + view[12+i];
+    if (!(eye[2] < -1))
+        return;
+    cue_x = eye[0] * proj[0] / -eye[2];
+    cue_y = eye[1] * proj[5] / -eye[2];
+    cue_visible = cue_x > -1 && cue_x < 1 && cue_y > -1 && cue_y < 1;
+}
+
+static bool anchor_point(const float *m, const float *point, float *local)
+{
+    const float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9];
+    const float g = m[2], h = m[6], i = m[10];
+    const float inv[3][3] = {
+        {e * i - f * h, c * h - b * i, b * f - c * e},
+        {f * g - d * i, a * i - c * g, c * d - a * f},
+        {d * h - e * g, b * g - a * h, a * e - b * d},
+    };
+    const float det = a * inv[0][0] + b * inv[1][0] + c * inv[2][0];
+    if (!(det < -0.000001f || det > 0.000001f))
+        return false;
+    for (unsigned row = 0; row < 3; ++row) {
+        float projected = 0.0f;
+        for (unsigned axis = 0; axis < 3; ++axis)
+            projected += inv[row][axis] * (point[axis] - m[12 + axis]);
+        local[row] = projected / det;
+        if (!(local[row] > -500 && local[row] < 500))
+            return false;
+    }
+    return true;
+}
+
+static bool capture_anchor(uintptr_t player, uintptr_t monster)
+{
+    const uintptr_t part = read32(player + PL_HIT_CONTACT_PART);
+    float point[3], best_distance = 160000.0f;
+    for (unsigned c = 0; c < 3; ++c) {
+        point[c] = read_float(player + PL_HIT_POINT + 4 * c);
+        const float reach = point[c] - read_float(player + PL_POSITION + 4 * c);
+        if (!(reach > -400 && reach < 400))
+            return false;
+    }
+    const float *closest = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint16_t joint = read16(part + 2 * i);
+        if (joint > 255)
+            continue;
+        const int bone = joint == 255 ? -1 : joint;
+        const float *m = bone_matrix(monster, bone);
+        if (!m)
+            continue;
+        float distance = 0.0f;
+        for (unsigned c = 0; c < 3; ++c) {
+            const float separation = point[c] - m[12 + c];
+            distance += separation * separation;
+        }
+        if (distance < best_distance) {
+            closest = m;
+            best_distance = distance;
+            ground.anchor_bone = bone;
+        }
+    }
+    return closest && anchor_point(closest, point, ground.anchor);
+}
+
+static void mount_buildup(uintptr_t target, uintptr_t part, unsigned native, unsigned player_slot)
+{
+    const RushMountRatio ratio = rush_mount_ratio(rush.stage);
+    if (mount_context_target != target || !ratio.numerator || !native) {
+        original_mount_buildup(target, part, native, player_slot);
+        return;
+    }
+    const uintptr_t data = monster_data(target);
+    if (!data)
+        return;
+    unsigned i = 0;
+    while (i < 10 && ground.applied_mount[i] && ground.applied_mount[i] != target)
+        ++i;
+    if (i == 10 || ground.applied_mount[i])
+        return;
+    ground.applied_mount[i] = target;
+
+    unsigned slot = 0;
+    while (slot < 9 && mount_remainders[slot].target && mount_remainders[slot].target != target)
+        ++slot;
+    struct MountRemainder *remainder = &mount_remainders[slot];
+    if (remainder->target != target || remainder->zone != zone)
+        *remainder = (struct MountRemainder){.target = target, .zone = zone};
+    /* GU accepts integral packets. Carry the fractional sixths per target. */
+    const unsigned combined = remainder->sixths + native * ratio.numerator * (ratio.denominator == 3 ? 2 : 3);
+    const unsigned applied = combined / 6;
+    const uint16_t previous = read16(data + 0x4da);
+    if (applied)
+        original_mount_buildup(target, part, applied, player_slot);
+    if (!applied || read16(data + 0x4da) != previous)
+        remainder->sixths = combined % 6;
+    forge_log(1, "[valor-rush] mount stage %u native %u applied %u", rush.stage, native, applied);
+}
+
+static void monster_damage(uintptr_t manager, uintptr_t attack, uintptr_t target,
+                           const float *point, uintptr_t v1, uintptr_t v2,
+                           uintptr_t part, uintptr_t shape)
+{
+    if (!actor || attack != actor + 0x3020 || !own_collider(actor)) {
+        original_monster_damage(manager, attack, target, point, v1, v2, part, shape);
+        return;
+    }
+    if (rush.stage == RUSH_LATCH_AND_EJECT && target != ground.thrust_target)
+        return;
+    if (rush.stage == RUSH_PLUNGING_THRUST && !ground.landed && !plunge_contact) {
+        plunge_contact = true;
+        plunge_next = ground.frame + 6.0f;
+    }
+    const uintptr_t previous_target = mount_context_target;
+    mount_context_target = target;
+    const uintptr_t data = monster_data(target);
+    const unsigned hp = data ? read32(data + 0x370) : 0;
+    original_monster_damage(manager, attack, target, point, v1, v2, part, shape);
+    if (data)
+        forge_log(1, "[valor-rush] contact stage %u packet %u bone %u hp %u->%u",
+                  rush.stage, ground.hit, part ? read16(part) : 255, hp, read32(data + 0x370));
+    mount_context_target = previous_target;
+}
+
+/* GU's command reader can retain a weapon request across an action change.
+ * Reject that request until its short input history expires. A new face-button
+ * edge after standing hands control back to the native dispatcher immediately. */
+static struct {
+    uintptr_t player;
+    unsigned zone, held;
+    float quiet;
+} landing_input;
+
+static void sample_landing_input(uintptr_t player, bool tick)
+{
+    if (landing_input.player != player)
+        return;
+    const unsigned held = held_buttons();
+    if (read8(player + PL_ZONE) != landing_input.zone ||
+        read16(player + PL_HP) == 0 || (held & ~landing_input.held)) {
+        landing_input.player = 0;
+        return;
+    }
+    landing_input.held = held;
+    if (tick && !held) {
+        const float dt = read_float(player + PL_STEP);
+        if (dt > 0 && dt <= 8) landing_input.quiet += dt;
+        if (landing_input.quiet >= 12) landing_input.player = 0;
+    }
+}
+
+static unsigned floor_update(uintptr_t player, unsigned b, unsigned c, unsigned d)
+{
+    sample_landing_input(player, true);
+    if (player != actor || !ground.air || read8(player + PL_ZONE) != zone ||
+        read16(player + PL_ACTION_TYPE) != WEAPON_ACTION || read16(player + PL_ACTION) != PRIVATE_ACTION)
+        return original_floor(player, b, c, d);
+    /* Retain native floor collision. The generic jump action is already
+     * represented by the private carrier's aerial state. */
+    const uint8_t tag = read8(player + PL_AIR_TAG);
+    write8(player + PL_AIR_MODE, 2);
+    write8(player + PL_AIR_TAG, 0);
+    const unsigned result = original_floor(player, b, c, d);
+    write8(player + PL_AIR_TAG, tag);
+    return result;
+}
+
+/* GU chooses equipped-model offsets per weapon part. Sample the normal drawn
+ * position so custom motion IDs can reuse the correct grip for each model. */
+static ActionUpdate original_placement;
+static struct Grip {
+    uintptr_t owner, object;
+    unsigned joint, kind;
+    uint32_t pose[12];
+} grips[4];
+/* GU stores position, orientation (XYZW) and scale consecutively.
+ * Apply the original socket delta around the hand, including the change
+ * of grip pivot. Always start from the drawn equipment's own transform. */
+static void plunge_grip(uintptr_t owner, uintptr_t sword)
+{
+    const struct Grip *g = &grips[0];
+    if (actor != owner || rush.stage != RUSH_PLUNGING_THRUST ||
+        !sword || g->object != sword || g->owner != owner)
+        return;
+    const unsigned motion = read16(owner + PL_MOTION);
+    const float (*samples)[7];
+    unsigned last;
+    switch (motion) {
+    case 0x5ea: samples = grip_117; last = 89; break;
+    case 0x5eb: samples = grip_118; last = 52; break;
+    case 0x5ec: samples = grip_119; last = 122; break;
+    default: return;
+    }
+    const float frame = read_float(owner + PL_MOTION_FRAME);
+    const unsigned index = frame > 0 ? (frame < last ? (unsigned)frame : last) : 0;
+    const float *v = samples[index];
+    float b[8];
+    __builtin_memcpy(b,g->pose,sizeof b);
+    const float x=v[0], y=v[1], z=v[2], w=v[3];
+    const float tx=2*(y*b[2]-z*b[1]), ty=2*(z*b[0]-x*b[2]), tz=2*(x*b[1]-y*b[0]);
+    write_float(sword+0x40,b[0]+w*tx+y*tz-z*ty+v[4]);
+    write_float(sword+0x44,b[1]+w*ty+z*tx-x*tz+v[5]);
+    write_float(sword+0x48,b[2]+w*tz+x*ty-y*tx+v[6]);
+    write_float(sword+0x50,w*b[4]+x*b[7]+y*b[6]-z*b[5]);
+    write_float(sword+0x54,w*b[5]-x*b[6]+y*b[7]+z*b[4]);
+    write_float(sword+0x58,w*b[6]+x*b[5]-y*b[4]+z*b[7]);
+    write_float(sword+0x5c,w*b[7]-x*b[4]-y*b[5]-z*b[6]);
+}
+static unsigned placement(uintptr_t object, unsigned owner, unsigned role, unsigned flags)
+{
+    const unsigned result=original_placement(object,owner,role,flags);
+    if(!local_valor_sns(owner)) return result;
+    unsigned index=0;
+    while(index<4 && read32(owner+0x23a0+index*4)!=object) ++index;
+    if(index>=2) return result;
+    const unsigned joint=read32(object+0x13cc);
+    const unsigned kind=read32(object+0x13d4);
+    struct Grip *g=&grips[index];
+    if (actor!=owner) {
+        if((joint==8 || joint==12 || joint==11) &&
+           read16(owner+PL_ACTION_TYPE)==WEAPON_ACTION && read16(owner+PL_ACTION)!=PRIVATE_ACTION) {
+            if (g->object!=object)
+                forge_log(1,"[valor-rush] drawn part %u role %u joint %u kind %u",index,role,joint,kind);
+            g->owner=owner; g->object=object; g->joint=joint; g->kind=kind;
+            for(unsigned i=0;i<12;++i) g->pose[i]=read32(object+0x40+4*i);
+        }
+        return result;
+    }
+    if(g->owner!=owner || g->object!=object) return result;
+    for(unsigned i=0;i<12;++i) *(volatile uint32_t *)(object+0x40+4*i)=g->pose[i];
+    if (index == 0) plunge_grip(owner,object);
+    *(volatile uint32_t *)(object+0x13cc)=g->joint;
+    *(volatile uint32_t *)(object+0x13d4)=g->kind;
+    *(volatile uint32_t *)(object+0x1408)=0;
+    ((void (*)(uintptr_t,uintptr_t,unsigned))read32(read32(object)+0x48))(object,owner,g->joint);
+    return result;
+}
+
+static void play_next_pose(uintptr_t player)
+{
+    if (ground.pose >= 3 || ground.landed)
+        return;
+    const RushMotion *pose = &rush_poses[rush.stage][ground.pose];
+    if (!pose->slot || ground.frame < pose->frame)
+        return;
+    const unsigned slot = rush.stage == RUSH_LATCH_AND_EJECT && !rush.timed ? 241 : pose->slot;
+    ((MotionRequest)NATIVE_MOTION)(player, 0, 5000 + slot, 0x81, 4.0f, pose->start, pose->speed);
+    write_float(player + PL_POSE_RATE, pose->speed);
+    write_float(player + PL_MOTION_RATE, pose->speed);
+    ++ground.pose;
+    forge_log(1, "[valor-rush] carrier animation %x", read16(player + PL_MOTION));
+}
+
+static void begin_stage(uintptr_t player)
+{
+    close_hit(player);
+    ground.frame = 0;
+    ground.queued_at = -1;
+    ground.pose = ground.hit = 0;
+    ground.stage_heading = read16(player + PL_HEADING);
+    ground.roll = false;
+    if (rush.stage <= RUSH_THRUST) {
+        ground.thrust_target = 0;
+        ground.point_valid = false;
+    }
+    for (unsigned i = 0; i < 10; ++i)
+        ground.applied_mount[i] = 0;
+    ground.began = true;
+    ground.cue_played = false;
+    ground.air_queue = RUSH_NO_INPUT;
+    plunge_contact = false;
+    ((void (*)(uintptr_t, unsigned, unsigned, unsigned))NATIVE_MOTION_PREPARE)(player, 0, 0, 0);
+    play_next_pose(player);
+    forge_log(1, "[valor-rush] %s stage %u timed %u",
+              rush.stage <= RUSH_THRUST ? "ground" : "air", rush.stage, rush.timed);
+}
+
+static unsigned plunge_shape(uintptr_t player)
+{
+    if (read16(player + PL_MOTION) != 0x5ea)
+        return 21;
+    const float frame = read_float(player + PL_MOTION_FRAME);
+    return frame >= 17 ? 21 : frame < 9 ? 22 : 22 + (unsigned)frame - 8;
+}
+
+static void hit_tick(uintptr_t player, const RushHitWindow *windows)
+{
+    uint8_t count;
+    const RushHit *hits = rush_hits(rush, &count);
+    if (ground.collider_open) {
+        const RushHitWindow *prior = &windows[ground.hit - 1];
+        if (ground.frame >= prior->first_frame + prior->frames)
+            close_hit(player);
+    }
+    if (ground.hit >= count)
+        return;
+    const RushHitWindow *window = &windows[ground.hit];
+    if (ground.frame < window->first_frame)
+        return;
+    const RushHit *hit = &hits[ground.hit++];
+    if (ground.frame >= window->first_frame + window->frames)
+        return;
+    const uint16_t previous_id = read16(player + PL_HIT_ID);
+    /* Native sword and shield rows choose their normal damage type and joints.
+     * Override only this new collider instance's power and active interval. */
+    const unsigned template_row = hit->blunt ? (ground.landed ? 10 : 9) : 1;
+    ((void (*)(uintptr_t, unsigned, unsigned, unsigned))NATIVE_OPEN_HIT)(player, 0, template_row, 0);
+    ground.attack_id = read16(player + PL_HIT_ID);
+    if (ground.attack_id == previous_id)
+        return;
+    const unsigned motion_value = hit->motion_value[rush.profile];
+    write16(player + PL_HIT_MV, motion_value);
+    write8(player + PL_HIT_STUN, hit->stun);
+    /* GU's weapon sweeps use left wrist 8 (sword) and right wrist 12 (shield).
+     * Rows 0/1 are the regular single-hand shapes. Stock landing row 3 is an
+     * enlarged area impact: use the right-wrist shield here as on descent. */
+    unsigned shape = hit->blunt ? 19 : 20;
+    if (rush.stage >= RUSH_FIRST && rush.stage <= RUSH_SCALING_SLASH)
+        shape = hit->blunt ? 31 : 32;
+    else if (rush.stage == RUSH_PLUNGING_THRUST)
+        shape = plunge_shape(player);
+    *(volatile uint32_t *)(player + PL_HIT_SHAPE) = shape;
+    if (rush_mount_ratio(rush.stage).numerator)
+        write8(player + PL_HIT_MOUNT_INDEX, 2);
+    write_float(player + PL_HIT_WAIT, 0.0f);
+    write_float(player + PL_HIT_DURATION, window->first_frame + window->frames - ground.frame);
+    write8(player + PL_HIT_ACTIVE, 1);
+    ground.collider_open = true;
+    forge_log(1, "[valor-rush] hit stage %u part %u mv %u stun %u", rush.stage, ground.hit,
+              motion_value, hit->stun);
+}
+
+static void begin_air(uintptr_t player, float vertical, float gravity)
+{
+    if (!ground.air) {
+        ground.air_heading_queued = ground.air_heading_locked = false;
+        ground.last_air_height = read_float(player + PL_POSITION + 4);
+        ground.b_down = forge_input_isDown(BUTTON_B);
+        ground.ready_blend_at = -1.0f;
+        ground.saved_air_mode = read8(player + PL_AIR_MODE);
+        ground.saved_air_tag = read8(player + PL_AIR_TAG);
+        ground.saved_gravity = read_float(player + PL_GRAVITY);
+    }
+    ground.air = true;
+    ground.landed = false;
+    write8(player + PL_AIR_MODE, 2);
+    write8(player + PL_AIR_TAG, 1);
+    write_float(player + PL_VELOCITY, 0);
+    write_float(player + PL_VELOCITY + 4, vertical);
+    write_float(player + PL_VELOCITY + 8, 0);
+    write_float(player + PL_GRAVITY, gravity);
+}
+
+static void end_air(uintptr_t player)
+{
+    if (!ground.air)
+        return;
+    ground.air = false;
+    write8(player + PL_AIR_MODE, ground.saved_air_mode);
+    write8(player + PL_AIR_TAG, ground.saved_air_tag);
+    write_float(player + PL_GRAVITY, ground.saved_gravity);
+}
+
+static void begin_latch(uintptr_t player)
+{
+    const uintptr_t data = monster_data(ground.thrust_target);
+    ground.attached = ground.point_valid && data && (int32_t)read32(data + 0x370) > 0;
+    ground.launched = false;
+    if (!ground.attached)
+        return;
+    begin_air(player, 0.0f, 0.0f);
+}
+
+static bool tick_latch(uintptr_t player)
+{
+    static const RushHitWindow eject[] = {{28, 5}};
+    const uintptr_t data = monster_data(ground.thrust_target);
+    if (ground.attached && (!data || (int32_t)read32(data + 0x370) <= 0))
+        return false;
+    if (ground.attached) {
+        const float *m = bone_matrix(ground.thrust_target, ground.anchor_bone);
+        if (!m)
+            return false;
+        for (unsigned c = 0; c < 3; ++c) {
+            float position = m[12 + c] + m[c] * ground.anchor[0] +
+                             m[4 + c] * ground.anchor[1] + m[8 + c] * ground.anchor[2];
+            if (c == 1)
+                position -= 28.0f;
+            const uintptr_t coordinate = player + PL_POSITION + 4 * c;
+            const float previous = read_float(coordinate);
+            const float delta = position - previous;
+            if (!(delta > -800 && delta < 800))
+                return false;
+            write_float(coordinate, previous + (delta < -46 ? -46 : delta > 46 ? 46 : delta));
+        }
+        hit_tick(player, eject);
+        if (ground.frame >= 33) {
+            ground.attached = false;
+            ground.launched = true;
+            begin_air(player, 8.0f, -0.41f);
+            const float qx = read_float(player + 0x50), qy = read_float(player + 0x54);
+            const float qz = read_float(player + 0x58), qw = read_float(player + 0x5c);
+            write_float(player + PL_VELOCITY, -15.0f * 2 * (qx * qz + qw * qy));
+            write_float(player + PL_VELOCITY + 8, -15.0f * (1 - 2 * (qx * qx + qy * qy)));
+            forge_log(1, "[valor-rush] ejected from %x", ground.thrust_target);
+        }
+    }
+    return ground.attached || ground.launched;
+}
+
+static void sample_air_heading(uintptr_t player)
+{
+    if (stick_active(player)) {
+        ground.air_heading = stick_heading(player);
+        ground.air_heading_queued = true;
+    }
+}
+
+static void commit_air_heading(uintptr_t player)
+{
+    if (ground.air_heading_queued) face_heading(player, ground.air_heading);
+    ground.air_heading_locked = true;
+}
+
+static bool update_rise_height(uintptr_t player)
+{
+    const float f = ground.frame;
+    const bool climbing = rush.stage == RUSH_SCALING_SLASH;
+    float height, velocity;
+    if (climbing && f < 64) {
+        /* The second pose is also the branch input window. Ease its last
+         * six rising height samples over the wind-up so X leaves the crest. */
+        const float sample = f < 40 ? f : 40.0f + (f - 40.0f) * .25f;
+        const unsigned k = (unsigned)sample;
+        height = ground.takeoff_y + 1.75f*(scaling_height[k] + (sample-k)*(scaling_height[k+1]-scaling_height[k]));
+        velocity = 1;
+    } else {
+        const float t = climbing ? f-64 : f;
+        const bool bash = rush.stage == RUSH_FALLING_BASH;
+        const bool plunge = rush.stage == RUSH_PLUNGING_THRUST;
+        /* A separate arc begins at the branch input, even on a late input.
+         * Reach the chosen fraction of the lift's apex in 16/21 ticks. */
+        const float apex_time = bash ? 21.0f : 16.0f;
+        const float lift = (1.75f * scaling_height[46]) * (bash ? 0.4f : 0.2f);
+        const float v = (bash || plunge) ? 2.0f * lift / apex_time : 0.0f;
+        const float g = (bash || plunge) ? -v / apex_time : -0.225f;
+        height = ground.takeoff_y + (climbing ? 1.75f*scaling_height[46] : 0.0f) + t*(v + 0.5f*g*t);
+        velocity = v + g*t;
+    }
+    /* A newly grounded actor can discard its vertical velocity on a slope.
+     * Drive the authored height relative to takeoff, sample the actual GU floor
+     * at the current horizontal position, and leave wall/contact handling to GU. */
+    const float floor = read_float(player + PL_FLOOR_Y);
+    const bool touched = velocity <= 0 && height <= floor+1;
+    if (!ground.air_heading_locked) {
+        if (climbing && f <= 64 && height > ground.takeoff_y)
+            sample_air_heading(player);
+        if (rush.stage == RUSH_JUMPING_SLASH && velocity < 0 && height < ground.last_air_height)
+            commit_air_heading(player);
+    }
+    write_float(player + PL_POSITION + 4, height < floor || touched ? floor : height);
+    ground.last_air_height = height;
+    write_float(player + PL_VELOCITY + 4, 0);
+    write_float(player + PL_GRAVITY, 0);
+    return touched;
+}
+
+static bool air_tick(uintptr_t player, RushInput pressed)
+{
+    const bool b_down = forge_input_isDown(BUTTON_B);
+    const bool roll_pressed = b_down && !ground.b_down;
+    ground.b_down = b_down;
+    static const RushHitWindow scaling[] = {{38, 15}};
+    /* The first damage packet stays live until real floor contact, including
+     * a late first touch. Subsequent plunge packets follow contact, not takeoff. */
+    static const RushHitWindow jumping[] = {{0, 65535}};
+    static const RushHitWindow falling[] = {{0, 65535}, {0, 6}};
+    bool touched = false;
+    if (ground.air && !ground.attached) {
+        if (rush.stage != RUSH_LATCH_AND_EJECT)
+            touched = update_rise_height(player);
+        else
+            touched = read_float(player + PL_VELOCITY + 4) <= 0.0f &&
+                      read_float(player + PL_POSITION + 4) <= read_float(player + PL_FLOOR_Y) + 2.0f;
+    }
+    if (touched && ground.frame > 7) {
+        ground.landed = true;
+        /* Give the floor-contact pose one collision update with the same hit
+         * instance. Opening a fresh packet here would double-hit the monster. */
+        if (rush.stage != RUSH_JUMPING_SLASH && rush.stage != RUSH_PLUNGING_THRUST)
+            close_hit(player);
+        end_air(player);
+        unsigned slot = 0;
+        switch (rush.stage) {
+        case RUSH_JUMPING_SLASH: slot = 237; break;
+        case RUSH_FALLING_BASH: slot = 232; break;
+        case RUSH_PLUNGING_THRUST: slot = 236; break;
+        case RUSH_LATCH_AND_EJECT: slot = rush.timed ? 239 : 242; break;
+        default: break;
+        }
+        if (!slot) {
+            /* GU SnS backstep tail has a neutralising planted-foot recovery. */
+            ((MotionRequest)NATIVE_MOTION)(player, 0, 5115, 0x81, 8.0f, 52.0f, 1.0f);
+            write_float(player + PL_POSE_RATE, 1.0f);
+            write_float(player + PL_MOTION_RATE, 1.0f);
+            forge_log(1, "[valor-rush] native landing animation %x", read16(player + PL_MOTION));
+            ground.frame=0;
+            return true;
+        }
+        /* Rise uses the same clip (120) for Atk_XA and Atk_fly/onGround.
+         * Its opening lunge is a second attack. Enter on the planted-foot
+         * recovery, after the blade stroke and forward root travel. */
+        const float blend = rush.stage == RUSH_LATCH_AND_EJECT ? 8.0f : 4.0f;
+        const float rate = rush.stage == RUSH_PLUNGING_THRUST || rush.stage == RUSH_FALLING_BASH ? 1.35f : 1.0f;
+        ((MotionRequest)NATIVE_MOTION)(player, 0, 5000 + slot, 0x81, blend, 0.0f, rate);
+        write_float(player + PL_POSE_RATE, rate);
+        write_float(player + PL_MOTION_RATE, rate);
+        forge_log(1, "[valor-rush] landing animation %x", read16(player + PL_MOTION));
+        ground.frame = 0;
+        if (rush.stage == RUSH_FALLING_BASH) {
+            ground.hit = 1;
+            const RushHitWindow landing[] = {{0, 0}, {0, 6}};
+            hit_tick(player, landing);
+        }
+        if (rush.stage == RUSH_LATCH_AND_EJECT && roll_pressed) {
+            ground.roll = true;
+            return false;
+        }
+        return true;
+    }
+    if (ground.landed) {
+        if (rush.stage == RUSH_JUMPING_SLASH || rush.stage == RUSH_PLUNGING_THRUST)
+            close_hit(player);
+        if (rush.stage == RUSH_FALLING_BASH) {
+            const RushHitWindow landing[] = {{0, 0}, {0, 6}};
+            hit_tick(player, landing);
+        }
+        const float pose_frame = read_float(player + PL_MOTION_FRAME);
+        if (rush.stage >= RUSH_JUMPING_SLASH && rush.stage <= RUSH_LATCH_AND_EJECT) {
+            if (roll_pressed && (rush.stage == RUSH_LATCH_AND_EJECT || ground.frame >= 17.99f)) {
+                ground.roll = true;
+                return false;
+            }
+            if (ground.ready_blend_at >= 0) return ground.frame - ground.ready_blend_at < 6.0f;
+            const float last = rush.stage == RUSH_JUMPING_SLASH ? 48.0f :
+                               rush.stage == RUSH_PLUNGING_THRUST ? 122.0f :
+                               rush.stage == RUSH_LATCH_AND_EJECT ? 100.0f : 101.0f;
+            if (pose_frame < last - .01f && !(read8(player + PL_MOTION_FLAGS) & 4)) return true;
+            ground.ready_blend_at = ground.frame;
+            forge_log(1, "[valor-rush] recovery complete stage %u source frame %u", rush.stage, (unsigned)(pose_frame+.5f));
+            ((MotionRequest)NATIVE_MOTION)(player, 0, 5001, 0x81, 6.0f, 0.0f, 1.0f);
+            write_float(player + PL_POSE_RATE, 1.0f);
+            write_float(player + PL_MOTION_RATE, 1.0f);
+            return true;
+        }
+        /* End on the authored standing pose. Leave subsequent button handling
+         * to GU's regular drawn-state dispatch, once control is restored. */
+        return pose_frame < 68.0f && !(read8(player + PL_MOTION_FLAGS) & 4);
+    }
+    switch (rush.stage) {
+    case RUSH_SCALING_SLASH:
+        hit_tick(player, scaling);
+        if (pressed && ground.frame >= 59)
+            ground.air_queue = pressed;
+        if (ground.frame >= 64 && ground.air_queue && rush_update(&rush, (RushEvent){
+                .pressed = ground.air_queue, .window = RUSH_WINDOW_TIMED})) {
+            if (rush.stage == RUSH_FALLING_BASH || rush.stage == RUSH_PLUNGING_THRUST) {
+                /* Read the stick on the branch frame before starting the lift pose. */
+                sample_air_heading(player);
+                commit_air_heading(player);
+            } else if (rush.stage == RUSH_JUMPING_SLASH && ground.frame > 64) {
+                commit_air_heading(player);
+            }
+            ground.takeoff_y = read_float(player + PL_POSITION + 4);
+            begin_stage(player);
+        }
+        return ground.air;
+    case RUSH_JUMPING_SLASH:
+        hit_tick(player, jumping);
+        return ground.air;
+    case RUSH_FALLING_BASH:
+        if (!ground.hit)
+            hit_tick(player, falling);
+        return ground.air;
+    case RUSH_PLUNGING_THRUST: {
+        if (own_collider(player))
+            *(volatile uint32_t *)(player + PL_HIT_SHAPE) = plunge_shape(player);
+        RushHitWindow windows[] = {{0, 65535}, {0, 65535}, {0, 65535}};
+        if (!ground.hit || (plunge_contact && ground.hit < 3 && ground.frame >= plunge_next)) {
+            close_hit(player);
+            if (ground.hit) {
+                plunge_contact = false;
+                windows[ground.hit].first_frame = (unsigned)ground.frame;
+            }
+            hit_tick(player, windows);
+        }
+        return ground.air;
+    }
+    case RUSH_LATCH_AND_EJECT:
+        return tick_latch(player);
+    default:
+        return false;
+    }
+}
+
+static bool action_tick(uintptr_t player)
+{
+    if (!ground.began)
+        begin_stage(player);
+    else {
+        const float dt = read_float(player + PL_STEP);
+        if (dt > 0 && dt <= 8)
+            ground.frame += dt;
+    }
+    const float dt=read_float(player+PL_STEP);
+    if (dt>0 && dt<=8 && cue_remaining>0) cue_remaining-=dt;
+    cue_opacity=cue_remaining>=10?255:cue_remaining>0?(unsigned)(cue_remaining*25.5f):0;
+    if (recovering) {
+        if(dt>0 && dt<=8) recovery_age+=dt;
+        return recovery_age < 3 && !held_buttons() && !forge_input_isDown(BUTTON_B) && (int16_t)read16(player+0x1410)<=49;
+    }
+    /* Ground timing comes from the evaluated motion, including hitstop. */
+    if (rush.stage<=RUSH_THRUST) ground.frame=read_float(player+PL_MOTION_FRAME);
+    const RushInput pressed = pressed_button();
+    play_next_pose(player);
+    if (rush.stage == RUSH_PLUNGING_THRUST) plunge_grip(player,read32(player+0x23a0));
+    const RushGroundTiming *timing = rush_ground_timing(rush.stage);
+    if (!timing)
+        return air_tick(player, pressed);
+    aim_ground(player, timing);
+    if (rush.stage == RUSH_THRUST) {
+        if (!ground.thrust_target) {
+            ground.thrust_target = contact_monster(player);
+            if (ground.thrust_target) {
+                ground.thrust_contact_frame = ground.frame;
+                ground.point_valid = capture_anchor(player, ground.thrust_target);
+                forge_log(1, "[valor-rush] thrust connected to %x", ground.thrust_target);
+            }
+        }
+        hit_tick(player, timing->hits);
+        if (ground.thrust_target && ground.frame < ground.thrust_contact_frame + 30) {
+            if (monster_data(ground.thrust_target) && rush_update(&rush, (RushEvent){
+                    .pressed = pressed, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true})) {
+                forge_log(1, "[valor-rush] thrust confirmed branch %u", pressed);
+                begin_stage(player);
+                if (rush.stage == RUSH_SCALING_SLASH) {
+                    ground.takeoff_y = read_float(player + PL_POSITION + 4);
+                    begin_air(player, 0.0f, 0.0f);
+                } else
+                    begin_latch(player);
+            }
+            return true;
+        }
+        return !ground.thrust_target && ground.frame < timing->attack_end &&
+               !(read8(player + PL_MOTION_FLAGS) & 4);
+    }
+    hit_tick(player, timing->hits);
+    if (!ground.cue_played && ground.frame >= timing->cue && ground.frame < timing->timed_end) {
+        ground.cue_played = true;
+        flash_cue(player);
+        forge_log(1, "[valor-rush] timing cue stage %u frame %u", rush.stage, (unsigned)ground.frame);
+    }
+    if (pressed == RUSH_X && ground.queued_at < 0)
+        rush_ground_press(rush.stage, ground.frame, &ground.queued_at);
+    if (ground.queued_at >= 0 && ground.frame >= ground.queued_at) {
+        const RushWindow window = ground.queued_at == timing->timed_open ? RUSH_WINDOW_TIMED : RUSH_WINDOW_EARLY;
+        rush_update(&rush, (RushEvent){.pressed = RUSH_X, .window = window});
+        begin_stage(player);
+        if (window == RUSH_WINDOW_TIMED) {
+            forge_log(1, "[valor-rush] precision flash stage %u", rush.stage);
+            if (play_cue(player, &precision_sound))
+                forge_log(1, "[valor-rush] precision sound stage %u", rush.stage);
+            precise_flash = true;
+            cue_remaining = PRECISION_FLASH_FRAMES;
+            cue_opacity = 255;
+        }
+        return true;
+    }
+    return ground.frame < timing->timed_end;
+}
+#endif
+
+static void forget_actor(void)
+{
+#if defined(VALOR_RUSH_GROUND_TEST)
+    if (actor && read8(actor + PL_ZONE) == zone)
+    {
+        close_hit(actor);
+        end_air(actor);
+        write_float(actor + PL_POSE_RATE, 1.0f);
+        write_float(actor + PL_MOTION_RATE, 1.0f);
+    }
+    ground.began = false;
+    ground.collider_open = false;
+    ground.air = ground.landed = ground.attached = ground.launched = false;
+    cue_opacity = 0;
+    cue_visible=false;
+#endif
+    recovering=false;
+    cue_remaining=0;
+    actor = 0;
+    bound = false;
+    rush = (RushState){0};
+}
+
+static bool owns_carrier(uintptr_t player)
+{
+    return actor == player && read8(player + PL_ZONE) == zone &&
+           read16(player + PL_ACTION_TYPE) == WEAPON_ACTION &&
+           read16(player + PL_ACTION) == PRIVATE_ACTION;
+}
+
+static unsigned update(uintptr_t player, unsigned b, unsigned c, unsigned d)
+{
+    if (actor != player) {
+        if (local_valor_sns(player)) {
+            load_cue(&timing_sound, "arc/forge/valor_rush_cue");
+            load_cue(&precision_sound, "arc/forge/valor_rush_gp");
+            const unsigned action=read16(player+PL_ACTION);
+            if (read16(player+PL_ACTION_TYPE)==WEAPON_ACTION && (action==VALOR_BACKHOP || action==VALOR_BACKHOP_ALT)) {
+                const unsigned held=held_buttons();
+                if(hop.player!=player) {
+                    hop.player=player;
+                    hop.queued=false;
+                    hop.buttons=held;
+                    hop.neutral_heading=read16(player+0xfec);
+                }
+                if (read8(player+6)==1) hop.neutral_heading=read16(player+0x14a0);
+                if (held==1 && !(hop.buttons&1)) {
+                    hop.queued=true;
+                    hop.stick=((int16_t)read16(player+0x1410)>49);
+                    hop.heading=hop.stick ?
+                        ((unsigned (*)(uintptr_t))0x47f5d0)(player) : hop.neutral_heading;
+                } else if ((held&2) && !(hop.buttons&2)) hop.queued=false;
+                hop.buttons=held;
+            } else hop.player=0;
+        }
+        return original_update(player,b,c,d);
+    }
+    if (!local_valor_sns(player) || !owns_carrier(player)) {
+        forget_actor();
+        return original_update(player, b, c, d);
+    }
+#if defined(VALOR_RUSH_GROUND_TEST)
+    if (!action_tick(player)) {
+        if (ground.landed && rush.stage >= RUSH_JUMPING_SLASH && rush.stage <= RUSH_LATCH_AND_EJECT) {
+            landing_input.player = player;
+            landing_input.zone = zone;
+            landing_input.held = held_buttons();
+            landing_input.quiet = 0;
+            const bool roll = ground.roll;
+            if (roll && stick_active(player)) face_heading(player, stick_heading(player));
+            forge_log(1, "[valor-rush] %s stage %u frame %u elapsed %u", roll ? "roll" : "stood",
+                      rush.stage, (unsigned)read_float(player + PL_MOTION_FRAME), (unsigned)(ground.frame + .5f));
+            forget_actor();
+            return original_request(player, 1, roll ? 6 : 0, 0);
+        }
+        if (!recovering && !ground.air) {
+            close_hit(player);
+            recovering=true;
+            recovery_age=0;
+            /* Native drawn ready pose. Blend before handing the controls back. */
+            ((MotionRequest)NATIVE_MOTION)(player,0,(read8(player+0x2749)&1)?5001:1,0x81,10.0f,0,1);
+            write_float(player+PL_POSE_RATE,1);
+            write_float(player+PL_MOTION_RATE,1);
+            return 0;
+        }
+        forget_actor();
+        return original_request(player, 1, 0, 0);
+    }
+#else
+    if (!bound) {
+        ((void (*)(uintptr_t, unsigned, unsigned, unsigned))NATIVE_MOTION_PREPARE)(player, 0, 0, 0);
+        ((MotionRequest)NATIVE_MOTION)(player, 0, VALOR_RUSH_TEST_MOTION, 0x81, 4.0f, 0.0f, 1.0f);
+        bound = true;
+        forge_log(1, "[valor-rush] carrier animation %x", read16(player + PL_MOTION));
+    }
+    if ((read8(player + PL_MOTION_FLAGS) & 4) || forge_input_isDown(BUTTON_B)) {
+        forget_actor();
+        return original_request(player, 1, 0, 0);
+    }
+#endif
+    return 0;
+}
+#endif
+
+static unsigned request(uintptr_t player, unsigned type, unsigned action, unsigned flags)
+{
+#if defined(VALOR_RUSH_BIND_TEST) || defined(VALOR_RUSH_GROUND_TEST)
+#if defined(VALOR_RUSH_GROUND_TEST)
+    if (landing_input.player == player) {
+        sample_landing_input(player, false);
+        if (landing_input.player == player && type == WEAPON_ACTION)
+            return 0;
+    }
+#endif
+    if (actor == player && owns_carrier(player)) {
+        /* Native damage, falling, area changes and other interrupts take precedence. */
+        if (type == WEAPON_ACTION)
+            return 0;
+        forget_actor();
+    }
+#endif
+    if (hop.player==player && local_valor_sns(player) && type==WEAPON_ACTION &&
+        read16(player+PL_ACTION_TYPE)==WEAPON_ACTION && read32(player+PL_COMMAND_TABLE_ID)==VALOR_BACKHOP_TABLE &&
+        (action==VALOR_BACKHOP_X || action==VALOR_RETURN)) {
+        if (hop.queued) {
+            const unsigned heading=hop.stick?hop.heading:hop.neutral_heading;
+            hop.player=0;
+            actor=player;
+            zone=read8(player+PL_ZONE);
+            bound=false;
+            rush_start(&rush, rush_selected_profile());
+            ground.buttons=held_buttons()|1;
+            *(volatile uint32_t *)(player+0xfec)=heading;
+            *(volatile uint32_t *)(player+0x14a0)=heading;
+            forge_log(1,"[valor-rush] backhop X heading %u native branch %u",heading,action);
+            return original_request(player,WEAPON_ACTION,PRIVATE_ACTION,flags);
+        }
+    }
+    return original_request(player, type, action, flags);
+}
+
+#if defined(VALOR_RUSH_GROUND_TEST)
+static void draw_flash_layer(void *list, ImVec2 center, float width, float height,
+                             unsigned cols, unsigned rows, const FlashSpan *spans,
+                             unsigned count, unsigned color, unsigned opacity)
+{
+    float dx = width / cols, dy = height / rows;
+    const float left = center.x - width / 2, top = center.y - height / 2;
+    for (unsigned i = 0; i < count; ++i) {
+        const FlashSpan s = spans[i];
+        const float x = left + dx*s.x, y = top + dy*s.y, end = left + dx*s.end;
+        const unsigned alpha = opacity * s.alpha / 255;
+        if (alpha)
+            ImDrawList_AddQuadFilled(list, (ImVec2){x,y}, (ImVec2){end,y},
+                (ImVec2){end,y+dy}, (ImVec2){x,y+dy}, (alpha<<24) | color);
+    }
+}
+#define LAYER(n,w,h,cols,rows,tint,alpha) draw_flash_layer(list,c,w,h,cols,rows,n##_spans, \
+    sizeof(n##_spans)/sizeof(*n##_spans),tint,alpha)
+
+/* A narrow tapered glint through the same projected point as the timing cue. */
+static void draw_precision_glint(void *list, ImVec2 c, float reach, float width, unsigned color)
+{
+    const float tilt = .22f;
+    ImDrawList_AddQuadFilled(list, (ImVec2){c.x-reach, c.y+tilt*reach},
+        (ImVec2){c.x-tilt*width, c.y-width}, (ImVec2){c.x+reach,c.y-tilt*reach},
+        (ImVec2){c.x+tilt*width,c.y+width}, color);
+}
+void forge_onImGuiFreeRender(void)
+{
+    const unsigned opacity = cue_opacity;
+    if (!opacity)
+        return;
+    const ImGuiViewport *view = igGetMainViewport();
+    if (!view || view->size.y < 200 )
+        return;
+    const ImVec2 c = {view->pos.x + (cue_visible?(1+cue_x)*0.5f:0.50f)*view->size.x,
+                      view->pos.y + (cue_visible?(1-cue_y)*0.5f:0.53f)*view->size.y};
+    const float r = view->size.y * 0.18f;
+    void *list = igGetForegroundDrawList_Nil();
+    if (precise_flash) {
+        if (!cue_visible) return;
+        const float age = PRECISION_FLASH_FRAMES - cue_remaining;
+        /* The core and ray share a single half-second envelope and center. */
+        const float peak = age < 2.f ? .84f + .08f*age : 1.f;
+        const float tail = age <= 9.f ? 1.f : cue_remaining / (PRECISION_FLASH_FRAMES - 9.f);
+        const float pulse = peak * tail;
+        const float reach = r * (.80f + .32f*pulse);
+        const unsigned alpha = (unsigned)(232.f * pulse);
+        const unsigned white = 0xffffff;
+        LAYER(halo,r*.56f,r*.56f,40,40,white,alpha/3);
+        LAYER(glow,r*.43f,r*.43f,24,24,white,alpha/2);
+        draw_precision_glint(list,c,reach,r*.019f,(alpha<<24) | white);
+        draw_precision_glint(list,c,reach*.67f,r*.007f,(alpha<<24) | white);
+        LAYER(burst,r*.34f,r*.34f,48,48,white,alpha);
+    } else {
+        LAYER(burst,r*1.3f,r*1.3f,48,48,0x3224ff,opacity);
+        LAYER(streak,r*1.55f,r*.14f,48,8,0x9292ff,opacity);
+        LAYER(burst,r*.50f,r*.50f,48,48,0xe5ddff,opacity);
+    }
+}
+#endif
+
+void forge_onLoad(ForgeInfo *info)
+{
+    const char name[] = "Valor Perfect Rush";
+    info->major = 1;
+    info->minor = 0;
+    info->patch = 0;
+    for (unsigned i = 0; i < sizeof name; ++i)
+        info->name[i] = name[i];
+}
+
+void forge_onInit(void)
+{
+    if (forge_mem_getMainTextAddr() != 0x200000 ||
+        read32(SNS_VTABLE + REQUEST_SLOT) != NATIVE_REQUEST ||
+        read32(SNS_VTABLE + UPDATE_SLOT) != NATIVE_UPDATE) {
+        forge_log(2, "[valor-rush] incompatible or occupied Sword and Shield action table");
+        return;
+    }
+    original_request = (ActionRequest)NATIVE_REQUEST;
+#if defined(VALOR_RUSH_GROUND_TEST)
+    forge_hook_create((void *)0x5078b8,(void *)placement,(void **)&original_placement);
+    forge_hook_create((void *)0x221a90, (void *)sample_camera, (void **)&original_camera);
+    forge_hook_create((void *)NATIVE_MONSTER_DAMAGE, (void *)monster_damage, (void **)&original_monster_damage);
+    forge_hook_create((void *)NATIVE_MOUNT_BUILDUP, (void *)mount_buildup, (void **)&original_mount_buildup);
+    forge_hook_create((void *)NATIVE_FLOOR_UPDATE, (void *)floor_update, (void **)&original_floor);
+    if (!original_placement || !original_camera || !original_monster_damage || !original_mount_buildup || !original_floor)
+        return;
+#endif
+#if defined(VALOR_RUSH_BIND_TEST) || defined(VALOR_RUSH_GROUND_TEST)
+    original_update = (ActionUpdate)NATIVE_UPDATE;
+    ActionUpdate update_entry = update;
+    update_patch = forge_patch_create(SNS_VTABLE + UPDATE_SLOT, &update_entry, sizeof update_entry, true);
+    if (!update_patch.enabled) {
+        if (update_patch.address) forge_patch_destroy(&update_patch);
+        return;
+    }
+#endif
+    ActionRequest request_entry = request;
+    request_patch = forge_patch_create(SNS_VTABLE + REQUEST_SLOT, &request_entry, sizeof request_entry, true);
+    if (!request_patch.enabled) {
+        if (request_patch.address) forge_patch_destroy(&request_patch);
+#if defined(VALOR_RUSH_BIND_TEST) || defined(VALOR_RUSH_GROUND_TEST)
+        forge_patch_disable(&update_patch);
+        forge_patch_destroy(&update_patch);
+#endif
+        return;
+    }
+    forge_log(1, "[valor-rush] Sword and Shield entry ready");
+}

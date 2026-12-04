@@ -1,0 +1,17 @@
+{
+  "romfs/nativeNX/plugins/valor_perfect_rush.nro": "7a3a2a1110e39ad48114e8d0503ca41b7d61a0afb35952674f76a13c1c90ed44",
+  "romfs/nativeNX/arc/forge/valor_rush_cue.arc": {
+    "sound\\se\\pl\\wp\\one\\rush\\cue_flash:79c47b59": "f8b2642b2c8b8f77174776276772de301e2b6e6fdcbc231e1e7103dd8eda9c3a",
+    "sound\\se\\pl\\wp\\one\\rush\\cue:15d782fb": "61751a0e66bd656133353caf2acd5f15ed53e1ebe5cf74396073ec324a497c7e",
+    "sound\\se\\pl\\wp\\one\\rush\\cue:1bcc4966": "052e9ba9b1458304fac47ce2691f03345b6875b56fb75adff593e0948b9ce102"
+  },
+  "romfs/nativeNX/arc/forge/valor_rush_gp.arc": {
+    "sound\\se\\pl\\wp\\one\\rush\\precision_gp:79c47b59": "2c6332adbf6c4038799c933d45e84762fa4b70562c0134807769bd599886742a",
+    "sound\\se\\pl\\wp\\one\\rush\\precision:15d782fb": "10e13bf759b5a1be34dbcb2f5f509036c605665b45f6c40398ca81dbf8990181",
+    "sound\\se\\pl\\wp\\one\\rush\\precision:1bcc4966": "897552161bcebc2c4e1a63520a4dd8171c7b998a6b0c09ef32ee79e8d82355db"
+  },
+  "romfs/nativeNX/arc/player/quest/w01.arc": {
+    "player\\mot\\w01\\w01:76820d81": "9d8d93eab2985efb8d63d318eb413785a35677495533faefd9d61bd32f6fb6ca",
+    "player\\hit\\pl_we01_hitsize:5653c1b0": "9e5655c30972f9abe94f7544d437d2b044cbb704fd046268c070ea7bfb1dc797"
+  }
+}

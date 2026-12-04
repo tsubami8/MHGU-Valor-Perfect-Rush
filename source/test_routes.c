@@ -1,0 +1,135 @@
+#include "rush_routes.h"
+#include "rush_timing.h"
+
+#include <assert.h>
+#include <stdio.h>
+
+static void hit_values(RushState state, const unsigned *expected, unsigned expected_count)
+{
+    uint8_t count;
+    const RushHit *hits = rush_hits(state, &count);
+    assert(count == expected_count);
+    for (unsigned i = 0; i < count; i++)
+        assert(hits[i].motion_value[state.profile] == expected[i]);
+}
+
+static RushState reach_thrust(RushWindow window, RushProfile profile)
+{
+    RushState state = {0};
+    rush_start(&state, profile);
+    for (RushStage stage = RUSH_ENTRY_SLASH; stage < RUSH_THRUST; stage++) {
+        assert(state.stage == stage);
+        assert(!rush_update(&state, (RushEvent){.pressed = RUSH_A, .window = window}));
+        assert(!rush_update(&state, (RushEvent){.pressed = RUSH_X_AND_A, .window = window}));
+        assert(!rush_update(&state, (RushEvent){.pressed = RUSH_X, .window = RUSH_WINDOW_CLOSED}));
+        assert(rush_update(&state, (RushEvent){.pressed = RUSH_X, .window = window}));
+    }
+    return state;
+}
+
+int main(void)
+{
+    float at;
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 79.0f, &at) == RUSH_WINDOW_CLOSED && at < 0);
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 80.0f, &at) == RUSH_WINDOW_CLOSED && at == 90);
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 95.0f, &at) == RUSH_WINDOW_CLOSED && at == 100);
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 100.0f, &at) == RUSH_WINDOW_TIMED && at == 100);
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 129.0f, &at) == RUSH_WINDOW_TIMED && at == 100);
+    assert(rush_ground_press(RUSH_ENTRY_SLASH, 130.0f, &at) == RUSH_WINDOW_CLOSED && at < 0);
+    assert(rush_ground_press(RUSH_SECOND, 29.0f, &at) == RUSH_WINDOW_CLOSED && at < 0);
+    assert(rush_ground_press(RUSH_SECOND, 30.0f, &at) == RUSH_WINDOW_CLOSED && at == 40);
+    assert(rush_ground_press(RUSH_SECOND, 50.0f, &at) == RUSH_WINDOW_TIMED && at == 50);
+    assert(rush_ground_press(RUSH_THRUST, 30.0f, &at) == RUSH_WINDOW_CLOSED && at < 0);
+
+    hit_values((RushState){.stage = RUSH_ENTRY_SLASH}, (unsigned[]){30}, 1);
+    hit_values((RushState){.stage = RUSH_FIRST, .timed = true}, (unsigned[]){45, 45, 60}, 3);
+    hit_values((RushState){.stage = RUSH_FIRST}, (unsigned[]){25, 23, 30}, 3);
+    hit_values((RushState){.stage = RUSH_SECOND, .timed = true}, (unsigned[]){55}, 1);
+    hit_values((RushState){.stage = RUSH_SECOND}, (unsigned[]){35}, 1);
+
+    RushState sunbreak;
+    rush_start(&sunbreak, RUSH_SUNBREAK);
+    hit_values(sunbreak, (unsigned[]){40}, 1);
+    const RushEvent tap = {.pressed = RUSH_X, .window = RUSH_WINDOW_TIMED};
+    assert(rush_update(&sunbreak, tap));
+    hit_values(sunbreak, (unsigned[]){30, 35, 30}, 3);
+    assert(rush_update(&sunbreak, tap));
+    hit_values(sunbreak, (unsigned[]){50}, 1);
+    assert(rush_update(&sunbreak, tap));
+    hit_values(sunbreak, (unsigned[]){70}, 1);
+    hit_values((RushState){.profile = RUSH_SUNBREAK, .stage = RUSH_FIRST}, (unsigned[]){10, 15, 15}, 3);
+    hit_values((RushState){.profile = RUSH_SUNBREAK, .stage = RUSH_SECOND}, (unsigned[]){20}, 1);
+    hit_values(reach_thrust(RUSH_WINDOW_EARLY, RUSH_SUNBREAK), (unsigned[]){30}, 1);
+    const RushState thrust = reach_thrust(RUSH_WINDOW_TIMED, RUSH_ICEBORNE);
+    hit_values(thrust, (unsigned[]){65}, 1);
+    hit_values(reach_thrust(RUSH_WINDOW_EARLY, RUSH_ICEBORNE), (unsigned[]){45}, 1);
+    RushState state = thrust;
+    assert(!rush_update(&state, (RushEvent){.pressed = RUSH_A, .window = RUSH_WINDOW_TIMED}));
+    assert(!rush_update(&state, (RushEvent){.pressed = RUSH_X, .window = RUSH_WINDOW_TIMED}));
+    assert(!rush_update(&state, (RushEvent){.thrust_hit_confirmed = true}));
+    assert(state.thrust_hit);
+    assert(rush_update(&state, (RushEvent){.finished = true}));
+    assert(state.stage == RUSH_INACTIVE);
+
+    const RushEvent eject = {.pressed = RUSH_X, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true};
+    state = thrust;
+    assert(rush_update(&state, eject));
+    assert(state.stage == RUSH_LATCH_AND_EJECT);
+    hit_values(state, (unsigned[]){70}, 1);
+
+    state = reach_thrust(RUSH_WINDOW_EARLY, RUSH_ICEBORNE);
+    assert(rush_update(&state, eject));
+    hit_values(state, (unsigned[]){45}, 1);
+
+    state = thrust;
+    assert(rush_update(&state, (RushEvent){
+        .pressed = RUSH_A, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true
+    }));
+    assert(state.stage == RUSH_SCALING_SLASH);
+    hit_values(state, (unsigned[]){14}, 1);
+    const RushState airborne = state;
+
+    const struct {
+        RushInput button;
+        RushStage stage;
+        unsigned hit_count;
+        unsigned values[3];
+        unsigned mount_numerator, mount_denominator;
+    } followups[] = {
+        {RUSH_X, RUSH_JUMPING_SLASH, 1, {14}, 2, 3},
+        {RUSH_A, RUSH_FALLING_BASH, 2, {52, 47}, 1, 3},
+        {RUSH_X_AND_A, RUSH_PLUNGING_THRUST, 3, {24, 14, 14}, 1, 2}
+    };
+    for (unsigned i = 0; i < sizeof followups / sizeof *followups; i++) {
+        state = airborne;
+        assert(rush_update(&state, (RushEvent){.pressed = followups[i].button, .window = RUSH_WINDOW_TIMED}));
+        assert(state.stage == followups[i].stage);
+        hit_values(state, followups[i].values, followups[i].hit_count);
+        RushMountRatio ratio = rush_mount_ratio(state.stage);
+        assert(ratio.numerator == followups[i].mount_numerator);
+        assert(ratio.denominator == followups[i].mount_denominator);
+        if (state.stage == RUSH_FALLING_BASH) {
+            uint8_t count;
+            const RushHit *hits = rush_hits(state, &count);
+            assert(count == 2 && hits[0].stun == 30 && hits[1].stun == 30);
+        }
+    }
+    state = airborne;
+    assert(rush_update(&state, (RushEvent){.finished = true}));
+    assert(state.stage == RUSH_INACTIVE);
+    state = thrust;
+    assert(rush_update(&state, (RushEvent){
+        .pressed = RUSH_A, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true, .interrupted = true
+    }));
+    assert(state.stage == RUSH_INACTIVE);
+    for (RushStage stage = RUSH_SCALING_SLASH; stage <= RUSH_LATCH_AND_EJECT; ++stage) {
+        for (unsigned timed = 0; timed <= 1; ++timed) {
+            uint8_t count;
+            const RushHit *hits = rush_hits((RushState){.stage = stage, .timed = timed}, &count);
+            assert(count);
+            for (unsigned i = 0; i < count; ++i)
+                assert(hits[i].motion_value[RUSH_ICEBORNE] == hits[i].motion_value[RUSH_SUNBREAK]);
+        }
+    }
+    puts("PASS both profiles, shared finishers, input timing and interruption");
+}
