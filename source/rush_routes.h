@@ -14,13 +14,28 @@ typedef enum {
     RUSH_JUMPING_SLASH,
     RUSH_FALLING_BASH,
     RUSH_PLUNGING_THRUST,
-    RUSH_LATCH_AND_EJECT
+    RUSH_LATCH_AND_EJECT,
+    RUSH_GU_JUMPING_DOUBLE_SLASH,
+    RUSH_GU_TRUE_ROUNDSLASH
 } RushStage;
 
 typedef enum {
     RUSH_ICEBORNE,
-    RUSH_SUNBREAK
+    RUSH_SUNBREAK,
+    RUSH_GU,
+    RUSH_PROFILE_COUNT
 } RushProfile;
+
+typedef enum {
+    RUSH_BRANCH_LEGACY,
+    RUSH_BRANCH_NONE,
+    RUSH_BRANCH_GU
+} RushBranch;
+
+typedef struct {
+    RushBranch x;
+    RushBranch a;
+} RushBranches;
 
 typedef enum {
     RUSH_NO_INPUT,
@@ -38,6 +53,7 @@ typedef enum {
 typedef struct {
     RushStage stage;
     RushProfile profile;
+    RushBranches branches;
     bool timed;
     bool thrust_hit;
 } RushState;
@@ -51,7 +67,7 @@ typedef struct {
 } RushEvent;
 
 typedef struct {
-    uint8_t motion_value[2]; /* Indexed by RushProfile. */
+    uint8_t motion_value[RUSH_PROFILE_COUNT];
     uint8_t stun;
     bool blunt;
 } RushHit;
@@ -62,7 +78,7 @@ typedef struct {
 } RushMountRatio;
 
 /* Called after MHGU accepts the native X command in Valor return-hop table 57. */
-void rush_start(RushState *state, RushProfile profile);
+void rush_start(RushState *state, RushProfile profile, RushBranches branches);
 /* The engine supplies animation windows, press edges and real collision events. */
 bool rush_update(RushState *state, RushEvent event);
 const RushHit *rush_hits(RushState state, uint8_t *count);

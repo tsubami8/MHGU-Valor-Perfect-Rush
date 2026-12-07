@@ -16,7 +16,7 @@ static void hit_values(RushState state, const unsigned *expected, unsigned expec
 static RushState reach_thrust(RushWindow window, RushProfile profile)
 {
     RushState state = {0};
-    rush_start(&state, profile);
+    rush_start(&state, profile, (RushBranches){0});
     for (RushStage stage = RUSH_ENTRY_SLASH; stage < RUSH_THRUST; stage++) {
         assert(state.stage == stage);
         assert(!rush_update(&state, (RushEvent){.pressed = RUSH_A, .window = window}));
@@ -25,6 +25,34 @@ static RushState reach_thrust(RushWindow window, RushProfile profile)
         assert(rush_update(&state, (RushEvent){.pressed = RUSH_X, .window = window}));
     }
     return state;
+}
+
+static void check_thrust_branches(void)
+{
+    const RushStage x_stage[] = {RUSH_LATCH_AND_EJECT, RUSH_THRUST, RUSH_GU_JUMPING_DOUBLE_SLASH};
+    const RushStage a_stage[] = {RUSH_SCALING_SLASH, RUSH_THRUST, RUSH_GU_TRUE_ROUNDSLASH};
+    for (unsigned x = RUSH_BRANCH_LEGACY; x <= RUSH_BRANCH_GU; ++x) {
+        for (unsigned a = RUSH_BRANCH_LEGACY; a <= RUSH_BRANCH_GU; ++a) {
+            for (RushInput button = RUSH_X; button <= RUSH_X_AND_A; ++button) {
+                RushState state;
+                rush_start(&state, RUSH_SUNBREAK, (RushBranches){x, a});
+                const RushEvent tap = {.pressed = RUSH_X, .window = RUSH_WINDOW_TIMED};
+                while (state.stage < RUSH_THRUST) assert(rush_update(&state, tap));
+                RushEvent branch = {.pressed = button, .window = RUSH_WINDOW_TIMED};
+                assert(!rush_update(&state, branch));
+                branch.thrust_hit_confirmed = true;
+                const RushStage expected = button == RUSH_X ? x_stage[x] :
+                                           button == RUSH_A ? a_stage[a] : RUSH_THRUST;
+                assert(rush_update(&state, branch) == (expected != RUSH_THRUST));
+                assert(state.stage == expected && state.profile == RUSH_SUNBREAK);
+                assert(state.branches.x == x && state.branches.a == a);
+                if (expected == RUSH_THRUST) {
+                    assert(rush_update(&state, (RushEvent){.finished = true}));
+                    assert(state.stage == RUSH_INACTIVE);
+                }
+            }
+        }
+    }
 }
 
 int main(void)
@@ -48,7 +76,7 @@ int main(void)
     hit_values((RushState){.stage = RUSH_SECOND}, (unsigned[]){35}, 1);
 
     RushState sunbreak;
-    rush_start(&sunbreak, RUSH_SUNBREAK);
+    rush_start(&sunbreak, RUSH_SUNBREAK, (RushBranches){0});
     hit_values(sunbreak, (unsigned[]){40}, 1);
     const RushEvent tap = {.pressed = RUSH_X, .window = RUSH_WINDOW_TIMED};
     assert(rush_update(&sunbreak, tap));
@@ -131,5 +159,6 @@ int main(void)
                 assert(hits[i].motion_value[RUSH_ICEBORNE] == hits[i].motion_value[RUSH_SUNBREAK]);
         }
     }
-    puts("PASS both profiles, shared finishers, input timing and interruption");
+    check_thrust_branches();
+    puts("PASS both profiles, all thrust settings, shared finishers, input timing and interruption");
 }

@@ -1,5 +1,5 @@
 {
-  "romfs/nativeNX/plugins/valor_perfect_rush.nro": "7a3a2a1110e39ad48114e8d0503ca41b7d61a0afb35952674f76a13c1c90ed44",
+  "romfs/nativeNX/plugins/valor_perfect_rush.nro": "18c19bb46c4df521ff3c5a2b9ba675fd6fdd39226048f11772bb49ad4f387dd9",
   "romfs/nativeNX/arc/forge/valor_rush_cue.arc": {
     "sound\\se\\pl\\wp\\one\\rush\\cue_flash:79c47b59": "f8b2642b2c8b8f77174776276772de301e2b6e6fdcbc231e1e7103dd8eda9c3a",
     "sound\\se\\pl\\wp\\one\\rush\\cue:15d782fb": "61751a0e66bd656133353caf2acd5f15ed53e1ebe5cf74396073ec324a497c7e",
@@ -12,6 +12,8 @@
   },
   "romfs/nativeNX/arc/player/quest/w01.arc": {
     "player\\mot\\w01\\w01:76820d81": "9d8d93eab2985efb8d63d318eb413785a35677495533faefd9d61bd32f6fb6ca",
-    "player\\hit\\pl_we01_hitsize:5653c1b0": "9e5655c30972f9abe94f7544d437d2b044cbb704fd046268c070ea7bfb1dc797"
+    "player\\hit\\pl_we01_hitsize:5653c1b0": "9e5655c30972f9abe94f7544d437d2b044cbb704fd046268c070ea7bfb1dc797",
+    "effect\\psl\\player\\mot\\w01\\w01:254309c9": "f16bc7d245a5557ba61809ff808948667b8ae4828d457728035d217f8eac566b",
+    "effect\\pel\\pl\\w01_000:5a525c16": "4523b729189aee76ffd946e30406c9701975f13d02ea007477f04f965568bc05"
   }
 }

@@ -7,10 +7,10 @@ enum { RISE_BUFFER = 10 };
 const RushGroundTiming *rush_ground_timing(RushStage stage)
 {
     static const RushGroundTiming ground[] = {
-        [RUSH_ENTRY_SLASH] = {144, 90, 100, 130, 95, {{52, 10}}},
-        [RUSH_FIRST] = {140, 80, 90, 120, 85, {{10, 6}, {24, 8}, {48, 8}}},
+        [RUSH_ENTRY_SLASH] = {144, 90, 100, 130, 95, {{52, 12}}},
+        [RUSH_FIRST] = {140, 80, 90, 120, 85, {{10, 6}, {24, 11}, {48, 11}}},
         [RUSH_SECOND] = {100, 40, 50, 80, 45, {{14, 6}}},
-        [RUSH_THRUST] = {120, 0, 0, 0, 0, {{26, 12}}},
+        [RUSH_THRUST] = {RUSH_THRUST_RECOVERY, 0, 0, 0, 0, {{26, 10}}},
     };
     if (stage < RUSH_ENTRY_SLASH || stage > RUSH_THRUST)
         return NULL;

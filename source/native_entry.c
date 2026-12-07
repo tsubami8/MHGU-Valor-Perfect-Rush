@@ -90,6 +90,10 @@ enum {
     PL_STYLE = 0x4d9,
     STYLE_VALOR = 5,
     WEAPON_ACTION = 0x10,
+    ADEPT_JUMPING_DOUBLE_SLASH = 48,
+    ADEPT_COUNTER_PARAM = 128,
+    VALOR_TRUE_ROUNDSLASH = 66,
+    VALOR_ATTACK_PARAM = 4096,
     VALOR_BACKHOP = 56,
     VALOR_BACKHOP_ALT = 61,
     VALOR_BACKHOP_TABLE = 2049,
@@ -158,7 +162,7 @@ static struct {
     bool air_heading_queued, air_heading_locked;
     float ready_blend_at, last_air_height;
     bool b_down, roll;
-    RushInput air_queue;
+    RushInput air_queue, thrust_queue;
     uint8_t saved_air_mode, saved_air_tag;
     bool collider_open, began, cue_played, air, landed, point_valid, attached, launched;
 } ground;
@@ -477,6 +481,14 @@ static struct {
     float quiet;
 } landing_input;
 
+static void discard_buffered_attacks(uintptr_t player)
+{
+    landing_input.player = player;
+    landing_input.zone = zone;
+    landing_input.held = held_buttons();
+    landing_input.quiet = 0;
+}
+
 static void sample_landing_input(uintptr_t player, bool tick)
 {
     if (landing_input.player != player)
@@ -614,6 +626,7 @@ static void begin_stage(uintptr_t player)
     ground.began = true;
     ground.cue_played = false;
     ground.air_queue = RUSH_NO_INPUT;
+    ground.thrust_queue = RUSH_NO_INPUT;
     plunge_contact = false;
     ((void (*)(uintptr_t, unsigned, unsigned, unsigned))NATIVE_MOTION_PREPARE)(player, 0, 0, 0);
     play_next_pose(player);
@@ -633,18 +646,20 @@ static void hit_tick(uintptr_t player, const RushHitWindow *windows)
 {
     uint8_t count;
     const RushHit *hits = rush_hits(rush, &count);
+    const float frame = rush.stage == RUSH_JUMPING_SLASH ?
+        read_float(player + PL_MOTION_FRAME) : ground.frame;
     if (ground.collider_open) {
         const RushHitWindow *prior = &windows[ground.hit - 1];
-        if (ground.frame >= prior->first_frame + prior->frames)
+        if (frame >= prior->first_frame + prior->frames)
             close_hit(player);
     }
     if (ground.hit >= count)
         return;
     const RushHitWindow *window = &windows[ground.hit];
-    if (ground.frame < window->first_frame)
+    if (frame < window->first_frame)
         return;
     const RushHit *hit = &hits[ground.hit++];
-    if (ground.frame >= window->first_frame + window->frames)
+    if (frame >= window->first_frame + window->frames)
         return;
     const uint16_t previous_id = read16(player + PL_HIT_ID);
     /* Native sword and shield rows choose their normal damage type and joints.
@@ -663,13 +678,19 @@ static void hit_tick(uintptr_t player, const RushHitWindow *windows)
     unsigned shape = hit->blunt ? 19 : 20;
     if (rush.stage >= RUSH_FIRST && rush.stage <= RUSH_SCALING_SLASH)
         shape = hit->blunt ? 31 : 32;
+    if (!hit->blunt && (rush.stage == RUSH_ENTRY_SLASH || rush.stage == RUSH_JUMPING_SLASH))
+        shape = 0; /* Native jump-slash sword capsule. */
+    else if (!hit->blunt && rush.stage == RUSH_FIRST)
+        shape = ground.hit == 2 ? 14 : 15; /* Native True Roundslash sweeps. */
+    else if (rush.stage == RUSH_THRUST)
+        shape = 15; /* The longer stock sword capsule covers the extended tip. */
     else if (rush.stage == RUSH_PLUNGING_THRUST)
         shape = plunge_shape(player);
     *(volatile uint32_t *)(player + PL_HIT_SHAPE) = shape;
     if (rush_mount_ratio(rush.stage).numerator)
         write8(player + PL_HIT_MOUNT_INDEX, 2);
     write_float(player + PL_HIT_WAIT, 0.0f);
-    write_float(player + PL_HIT_DURATION, window->first_frame + window->frames - ground.frame);
+    write_float(player + PL_HIT_DURATION, window->first_frame + window->frames - frame);
     write8(player + PL_HIT_ACTIVE, 1);
     ground.collider_open = true;
     forge_log(1, "[valor-rush] hit stage %u part %u mv %u stun %u", rush.stage, ground.hit,
@@ -817,9 +838,8 @@ static bool air_tick(uintptr_t player, RushInput pressed)
     const bool roll_pressed = b_down && !ground.b_down;
     ground.b_down = b_down;
     static const RushHitWindow scaling[] = {{38, 15}};
-    /* The first damage packet stays live until real floor contact, including
-     * a late first touch. Subsequent plunge packets follow contact, not takeoff. */
-    static const RushHitWindow jumping[] = {{0, 65535}};
+    static const RushHitWindow jumping[] = {{11, 10}};
+    /* Bash and plunge damage can stay active until floor contact. */
     static const RushHitWindow falling[] = {{0, 65535}, {0, 6}};
     bool touched = false;
     if (ground.air && !ground.attached) {
@@ -963,6 +983,8 @@ static bool action_tick(uintptr_t player)
     cue_opacity=cue_remaining>=10?255:cue_remaining>0?(unsigned)(cue_remaining*25.5f):0;
     if (recovering) {
         if(dt>0 && dt<=8) recovery_age+=dt;
+        if (rush.stage == RUSH_THRUST)
+            return recovery_age < 8;
         return recovery_age < 3 && !held_buttons() && !forge_input_isDown(BUTTON_B) && (int16_t)read16(player+0x1410)<=49;
     }
     /* Ground timing comes from the evaluated motion, including hitstop. */
@@ -975,19 +997,37 @@ static bool action_tick(uintptr_t player)
         return air_tick(player, pressed);
     aim_ground(player, timing);
     if (rush.stage == RUSH_THRUST) {
-        if (!ground.thrust_target) {
+        const bool can_branch = rush.branches.x != RUSH_BRANCH_NONE || rush.branches.a != RUSH_BRANCH_NONE;
+        if (can_branch && !ground.thrust_target) {
             ground.thrust_target = contact_monster(player);
             if (ground.thrust_target) {
                 ground.thrust_contact_frame = ground.frame;
-                ground.point_valid = capture_anchor(player, ground.thrust_target);
+                if (rush.branches.x == RUSH_BRANCH_LEGACY)
+                    ground.point_valid = capture_anchor(player, ground.thrust_target);
                 forge_log(1, "[valor-rush] thrust connected to %x", ground.thrust_target);
             }
         }
         hit_tick(player, timing->hits);
-        if (ground.thrust_target && ground.frame < ground.thrust_contact_frame + 30) {
-            if (monster_data(ground.thrust_target) && rush_update(&rush, (RushEvent){
-                    .pressed = pressed, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true})) {
-                forge_log(1, "[valor-rush] thrust confirmed branch %u", pressed);
+        if (ground.frame >= timing->attack_end || (read8(player + PL_MOTION_FLAGS) & 4))
+            return false;
+        if (ground.thrust_target) {
+            if (!ground.thrust_queue &&
+                ((pressed == RUSH_X && rush.branches.x == RUSH_BRANCH_GU) ||
+                 (pressed == RUSH_A && rush.branches.a == RUSH_BRANCH_GU))) {
+                ground.thrust_queue = pressed;
+                forge_log(1, "[valor-rush] GU branch buffered at thrust frame %u", (unsigned)ground.frame);
+            }
+            const bool legacy = ground.frame < ground.thrust_contact_frame + RUSH_LEGACY_THRUST_WINDOW &&
+                ((pressed == RUSH_X && rush.branches.x == RUSH_BRANCH_LEGACY) ||
+                 (pressed == RUSH_A && rush.branches.a == RUSH_BRANCH_LEGACY));
+            const RushInput branch = ground.thrust_queue ?
+                (ground.frame >= RUSH_GU_THRUST_RELEASE ? ground.thrust_queue : RUSH_NO_INPUT) :
+                (legacy ? pressed : RUSH_NO_INPUT);
+            if (branch && monster_data(ground.thrust_target) && rush_update(&rush, (RushEvent){
+                    .pressed = branch, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true})) {
+                forge_log(1, "[valor-rush] thrust confirmed branch %u at frame %u", branch, (unsigned)ground.frame);
+                if (rush.stage == RUSH_GU_JUMPING_DOUBLE_SLASH || rush.stage == RUSH_GU_TRUE_ROUNDSLASH)
+                    return false;
                 begin_stage(player);
                 if (rush.stage == RUSH_SCALING_SLASH) {
                     ground.takeoff_y = read_float(player + PL_POSITION + 4);
@@ -995,10 +1035,8 @@ static bool action_tick(uintptr_t player)
                 } else
                     begin_latch(player);
             }
-            return true;
         }
-        return !ground.thrust_target && ground.frame < timing->attack_end &&
-               !(read8(player + PL_MOTION_FLAGS) & 4);
+        return true;
     }
     hit_tick(player, timing->hits);
     if (!ground.cue_played && ground.frame >= timing->cue && ground.frame < timing->timed_end) {
@@ -1089,11 +1127,18 @@ static unsigned update(uintptr_t player, unsigned b, unsigned c, unsigned d)
     }
 #if defined(VALOR_RUSH_GROUND_TEST)
     if (!action_tick(player)) {
+        if (rush.stage == RUSH_GU_JUMPING_DOUBLE_SLASH || rush.stage == RUSH_GU_TRUE_ROUNDSLASH) {
+            const bool jumping = rush.stage == RUSH_GU_JUMPING_DOUBLE_SLASH;
+            if (jumping && stick_active(player))
+                face_heading(player, stick_heading(player));
+            forget_actor();
+            /* The native actions own their motion, hit data and command tables. */
+            return original_request(player, WEAPON_ACTION,
+                                    jumping ? ADEPT_JUMPING_DOUBLE_SLASH : VALOR_TRUE_ROUNDSLASH,
+                                    jumping ? ADEPT_COUNTER_PARAM : VALOR_ATTACK_PARAM);
+        }
         if (ground.landed && rush.stage >= RUSH_JUMPING_SLASH && rush.stage <= RUSH_LATCH_AND_EJECT) {
-            landing_input.player = player;
-            landing_input.zone = zone;
-            landing_input.held = held_buttons();
-            landing_input.quiet = 0;
+            discard_buffered_attacks(player);
             const bool roll = ground.roll;
             if (roll && stick_active(player)) face_heading(player, stick_heading(player));
             forge_log(1, "[valor-rush] %s stage %u frame %u elapsed %u", roll ? "roll" : "stood",
@@ -1107,10 +1152,14 @@ static unsigned update(uintptr_t player, unsigned b, unsigned c, unsigned d)
             recovery_age=0;
             /* Native drawn ready pose. Blend before handing the controls back. */
             ((MotionRequest)NATIVE_MOTION)(player,0,(read8(player+0x2749)&1)?5001:1,0x81,10.0f,0,1);
+            if (rush.stage == RUSH_THRUST)
+                forge_log(1, "[valor-rush] thrust recovery at frame %u", (unsigned)ground.frame);
             write_float(player+PL_POSE_RATE,1);
             write_float(player+PL_MOTION_RATE,1);
             return 0;
         }
+        if (rush.stage == RUSH_THRUST)
+            discard_buffered_attacks(player);
         forget_actor();
         return original_request(player, 1, 0, 0);
     }
@@ -1156,7 +1205,8 @@ static unsigned request(uintptr_t player, unsigned type, unsigned action, unsign
             actor=player;
             zone=read8(player+PL_ZONE);
             bound=false;
-            rush_start(&rush, rush_selected_profile());
+            const RushProfile profile = rush_selected_profile();
+            rush_start(&rush, profile, rush_selected_branches());
             ground.buttons=held_buttons()|1;
             *(volatile uint32_t *)(player+0xfec)=heading;
             *(volatile uint32_t *)(player+0x14a0)=heading;
@@ -1233,8 +1283,8 @@ void forge_onLoad(ForgeInfo *info)
 {
     const char name[] = "Valor Perfect Rush";
     info->major = 1;
-    info->minor = 0;
-    info->patch = 0;
+    info->minor = 1;
+    info->patch = 5;
     for (unsigned i = 0; i < sizeof name; ++i)
         info->name[i] = name[i];
 }

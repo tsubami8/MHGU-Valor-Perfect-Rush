@@ -1,19 +1,19 @@
 # MHGU 英勇片手剑 · 致命连击
 
-英勇状态下后跳，松开 X+A，再单按 X 发动致命连击。看准红光按 X 接下一段，白色闪光与英勇太刀 GP 的「叮」声表示精准输入成功。最后的直刺命中后，X 接冰原的贴身拔剑弹飞，A 接曙光的上冲斩和三种空中派生。
+英勇状态下后跳，松开 X+A，再单按 X 发动致命连击。看准红光按 X 接下一段，白色闪光与英勇太刀 GP 的「叮」声表示精准输入成功。最后一段直刺的 X、A 派生可独立选择。
 
-适用于 Windows 版 MHGU Recomp 0.21.2、Forge 2.0.0、MHGU 1.4.0。v1.0.0 将已验证的 v0.9.3 定为正式版。完整操作与两档动作值见[使用说明](使用说明.md)。
+适用于 Windows 版 MHGU Recomp 0.21.2、Forge 2.0.0、MHGU 1.4.0。完整操作与三档动作值见[使用说明](使用说明.md)。
 
 ## 下载与安装
 
-下载 [v1.0.0 本地构建包](https://github.com/tsubami8/MHGU-Valor-Perfect-Rush/releases/download/v1.0.0/ValorPerfectRush-v1.0.0-builder.zip)，解压后在含有 `build_mod.py` 的目录中打开 PowerShell。构建器从你的本地资源生成 `ValorPerfectRush-v1.0.0.zip`。将生成的 ZIP 解压到 `MHGURecomp/mods`，目录应为 `mods/ValorPerfectRushPreview/romfs`。升级时覆盖同名文件夹，重启游戏。
+在含有 `build_mod.py` 的目录中打开 PowerShell。构建器从你的本地资源生成 `ValorPerfectRush-v1.1.5.zip`。将生成的 ZIP 解压到 `MHGURecomp/mods`，目录应为 `mods/ValorPerfectRushPreview/romfs`。升级时覆盖现用模组文件夹，重启游戏。
 
-### 已安装完整 v0.9.3
+### 已安装完整 v1.1.2、v1.1.1、v1.1.0、v1.0.0 或 v0.9.3
 
-此路径仅需 Python 3，使用原安装中的 `romfs` 和 `source` 文件。按实际位置修改示例路径。
+此路径仅需 Python 3，使用原安装中的 `romfs` 和 `source` 文件，以及 GU 原版片手剑刃风数据。按实际位置修改示例路径。
 
 ```powershell
-py -3 build_mod.py --upgrade-from "D:/MHGURecomp/mods/ValorPerfectRushPreview"
+py -3 build_mod.py --upgrade-from "D:/MHGURecomp/mods/ValorPerfectRushPreview" --romfs "D:/MHGURecomp/data/romfs"
 ```
 
 ### 首次安装
@@ -43,7 +43,7 @@ py -3.12 -m venv .venv
 
 ## 游戏内设置
 
-按 `Insert` 打开 Forge，展开 **Plugin UI → 英勇片手剑 · 致命连击 → 动作值**。默认「冰原」，也可切换到「曙光」。选择自动保存，从下一套致命连击开始生效。两个档位共用刺击弹飞、上冲斩和三种空中派生的动作值。
+按 `Insert` 打开 Forge，展开 **Plugin UI → 英勇片手剑 · 致命连击**。可设置「动作值」「X 派生」和「A 派生」。选择自动保存，从下一套致命连击开始生效。X 默认「冰原」，可改为「无」或「GU」。A 默认「曙光」，可改为「无」或「GU」。
 
 ## 开发
 

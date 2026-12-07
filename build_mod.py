@@ -16,6 +16,7 @@ TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(ROOT / "source"))
 from arc import resources
+import sword_trails
 
 MOD = "ValorPerfectRushPreview"
 PLUGIN = Path("romfs/nativeNX/plugins/valor_perfect_rush.nro")
@@ -90,11 +91,11 @@ def main():
     parser.add_argument("--romfs", type=Path, help="MHGU Recomp data/romfs")
     parser.add_argument("--world", type=Path, help="Extracted Iceborne resources")
     parser.add_argument("--rise", type=Path, help="Extracted Sunbreak resources")
-    parser.add_argument("--upgrade-from", type=Path, help="Installed v0.9.3 mod directory")
-    parser.add_argument("--out", type=Path, default=Path("ValorPerfectRush-v1.0.0.zip"))
+    parser.add_argument("--upgrade-from", type=Path, help="Installed mod directory (v0.9.3 or later)")
+    parser.add_argument("--out", type=Path, default=Path("ValorPerfectRush-v1.1.5.zip"))
     args = parser.parse_args()
-    if args.upgrade_from and any((args.romfs, args.world, args.rise)):
-        parser.error("Choose fresh build or --upgrade-from.")
+    if args.upgrade_from and (args.world or args.rise):
+        parser.error("--world and --rise are only for a fresh build.")
     if not args.upgrade_from and not all((args.romfs, args.world, args.rise)):
         parser.error("A fresh build requires --romfs, --world and --rise.")
     if args.out.exists():
@@ -112,6 +113,8 @@ def main():
                 shutil.copyfile(args.upgrade_from / rel, mod / rel)
         else:
             generate(args, stage, mod)
+        stock = args.romfs / "nativeNX/arc" / ARCHIVES[0] if args.romfs else None
+        sword_trails.build(mod / ARC / ARCHIVES[0], stock)
         (mod / PLUGIN).parent.mkdir(parents=True, exist_ok=True)
         (mod / PLUGIN).write_bytes(make_plugin(mod / "source"))
         for rel, expected in manifest.items():

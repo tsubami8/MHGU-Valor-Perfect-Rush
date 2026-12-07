@@ -19,6 +19,12 @@ typedef struct {
 
 const RushGroundTiming *rush_ground_timing(RushStage stage);
 
+enum {
+    RUSH_GU_THRUST_RELEASE = 55,
+    RUSH_THRUST_RECOVERY = 74,
+    RUSH_LEGACY_THRUST_WINDOW = 30
+};
+
 /* Late inputs never advance the combo. A return value of CLOSED with a valid
  * execute_at means a legal input is waiting for its command window to open. */
 RushWindow rush_ground_press(RushStage stage, float frame, float *execute_at);

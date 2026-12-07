@@ -4,13 +4,15 @@
 
 static bool enter(RushState *state, RushStage stage, bool timed)
 {
-    *state = (RushState){.stage = stage, .profile = state->profile, .timed = timed};
+    *state = (RushState){
+        .stage = stage, .profile = state->profile, .branches = state->branches, .timed = timed
+    };
     return true;
 }
 
-void rush_start(RushState *state, RushProfile profile)
+void rush_start(RushState *state, RushProfile profile, RushBranches branches)
 {
-    *state = (RushState){.stage = RUSH_ENTRY_SLASH, .profile = profile};
+    *state = (RushState){.stage = RUSH_ENTRY_SLASH, .profile = profile, .branches = branches};
 }
 
 bool rush_update(RushState *state, RushEvent event)
@@ -31,10 +33,14 @@ bool rush_update(RushState *state, RushEvent event)
                 return enter(state, (RushStage)(state->stage + 1), timed);
             break;
         case RUSH_THRUST:
-            if (state->thrust_hit && event.pressed == RUSH_A)
-                return enter(state, RUSH_SCALING_SLASH, false);
-            if (state->thrust_hit && event.pressed == RUSH_X)
-                return enter(state, RUSH_LATCH_AND_EJECT, state->timed);
+            if (!state->thrust_hit)
+                break;
+            if (event.pressed == RUSH_A && state->branches.a != RUSH_BRANCH_NONE)
+                return enter(state, state->branches.a == RUSH_BRANCH_GU ?
+                             RUSH_GU_TRUE_ROUNDSLASH : RUSH_SCALING_SLASH, false);
+            if (event.pressed == RUSH_X && state->branches.x != RUSH_BRANCH_NONE)
+                return enter(state, state->branches.x == RUSH_BRANCH_GU ?
+                             RUSH_GU_JUMPING_DOUBLE_SLASH : RUSH_LATCH_AND_EJECT, state->timed);
             break;
         case RUSH_SCALING_SLASH:
             switch (event.pressed) {
@@ -53,22 +59,25 @@ bool rush_update(RushState *state, RushEvent event)
 
 const RushHit *rush_hits(RushState state, uint8_t *count)
 {
-    /* {Iceborne, Sunbreak}. Sunbreak ShortSword.rcol.20 rows 38–43 and 46–50. */
-    static const RushHit entry[] = {{{30, 40}, 0, false}};
-    static const RushHit first[] = {{{25, 10}, 10, true}, {{23, 15}, 0, false}, {{30, 15}, 0, false}};
-    static const RushHit first_timed[] = {{{45, 30}, 10, true}, {{45, 35}, 0, false}, {{60, 30}, 0, false}};
-    static const RushHit second[] = {{{35, 20}, 30, true}};
-    static const RushHit second_timed[] = {{{55, 50}, 30, true}};
-    static const RushHit thrust[] = {{{45, 30}, 0, false}};
-    static const RushHit thrust_timed[] = {{{65, 70}, 0, false}};
-#define FIXED_HIT(mv, stun, blunt) {{mv, mv}, stun, blunt}
-    static const RushHit scaling[] = {FIXED_HIT(14, 0, false)};
-    static const RushHit jumping[] = {FIXED_HIT(14, 0, false)};
-    static const RushHit bash[] = {FIXED_HIT(52, 30, true), FIXED_HIT(47, 30, true)};
-    static const RushHit plunging[] = {FIXED_HIT(24, 0, false), FIXED_HIT(14, 0, false), FIXED_HIT(14, 0, false)};
-    static const RushHit eject[] = {FIXED_HIT(45, 0, false)};
-    static const RushHit eject_timed[] = {FIXED_HIT(70, 0, false)};
-#undef FIXED_HIT
+    /* GU uses the nearest integer to two thirds of the Sunbreak value for each hit. */
+#define HIT(iceborne, sunbreak, stun, blunt) \
+    {{[RUSH_ICEBORNE] = iceborne, [RUSH_SUNBREAK] = sunbreak, [RUSH_GU] = (2 * (sunbreak) + 1) / 3}, stun, blunt}
+#define SHARED_HIT(mv, stun, blunt) HIT(mv, mv, stun, blunt)
+    static const RushHit entry[] = {HIT(30, 40, 0, false)};
+    static const RushHit first[] = {HIT(25, 10, 10, true), HIT(23, 15, 0, false), HIT(30, 15, 0, false)};
+    static const RushHit first_timed[] = {HIT(45, 30, 10, true), HIT(45, 35, 0, false), HIT(60, 30, 0, false)};
+    static const RushHit second[] = {HIT(35, 20, 30, true)};
+    static const RushHit second_timed[] = {HIT(55, 50, 30, true)};
+    static const RushHit thrust[] = {HIT(45, 30, 0, false)};
+    static const RushHit thrust_timed[] = {HIT(65, 70, 0, false)};
+    static const RushHit scaling[] = {SHARED_HIT(14, 0, false)};
+    static const RushHit jumping[] = {SHARED_HIT(14, 0, false)};
+    static const RushHit bash[] = {SHARED_HIT(52, 30, true), SHARED_HIT(47, 30, true)};
+    static const RushHit plunging[] = {SHARED_HIT(24, 0, false), SHARED_HIT(14, 0, false), SHARED_HIT(14, 0, false)};
+    static const RushHit eject[] = {SHARED_HIT(45, 0, false)};
+    static const RushHit eject_timed[] = {SHARED_HIT(70, 0, false)};
+#undef SHARED_HIT
+#undef HIT
 
     *count = 1;
     switch (state.stage) {
