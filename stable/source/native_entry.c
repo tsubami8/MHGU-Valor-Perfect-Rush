@@ -1573,8 +1573,8 @@ void forge_onLoad(ForgeInfo *info)
 {
     const char name[] = "Valor Perfect Rush";
     info->major = 1;
-    info->minor = 1;
-    info->patch = 15;
+    info->minor = 2;
+    info->patch = 0;
     for (unsigned i = 0; i < sizeof name; ++i)
         info->name[i] = name[i];
 }
