@@ -4,7 +4,15 @@
 
 适用于 Windows 版 MHGU Recomp 0.21.2、Forge 2.0.0、MHGU 1.4.0。完整操作与三档动作值见[使用说明](使用说明.md)。
 
-## 下载与安装
+## v1.1.15 预览版
+
+[下载 JR-1.1.15-preview.zip](https://github.com/tsubami8/MHGU-Valor-Perfect-Rush/releases/download/v1.1.15-preview/JR-1.1.15-preview.zip) · [预览版使用说明](preview/使用说明.md)
+
+本版为 JR 各段攻击增加跟随剑尖和盾臂的残光，并支持原版扩展震动插件。退出游戏后将安装包里的「23-功能-勇片JR」合并到现用 JR 目录，只启用一份。已有原版扩展震动的玩家可以直接保留。
+
+预览版插件源码位于`preview/source/`。使用 Zig 编译时，在该目录运行 `py -3 build_native.py --ground-test --out valor_perfect_rush.nro`，搭配同版安装包中的 ARC 使用。根目录的构建器和下方安装步骤对应稳定版 v1.1.5。
+
+## 稳定版 v1.1.5 下载与安装
 
 在含有 `build_mod.py` 的目录中打开 PowerShell。构建器从你的本地资源生成 `ValorPerfectRush-v1.1.5.zip`。将生成的 ZIP 解压到 `MHGURecomp/mods`，目录应为 `mods/ValorPerfectRushPreview/romfs`。升级时覆盖现用模组文件夹，重启游戏。
 
