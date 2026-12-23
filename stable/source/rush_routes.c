@@ -5,7 +5,7 @@
 static bool enter(RushState *state, RushStage stage, bool timed)
 {
     *state = (RushState){
-        .stage = stage, .profile = state->profile, .branches = state->branches, .timed = timed
+        .stage = stage, .profile = state->profile, .branches = state->branches, .imported = state->imported, .timed = timed
     };
     return true;
 }
@@ -70,10 +70,24 @@ const RushHit *rush_hits(RushState state, uint8_t *count)
     static const RushHit second_timed[] = {HIT(55, 50, 30, true)};
     static const RushHit thrust[] = {HIT(45, 30, 0, false)};
     static const RushHit thrust_timed[] = {HIT(65, 70, 0, false)};
-    static const RushHit scaling[] = {SHARED_HIT(14, 0, false)};
-    static const RushHit jumping[] = {SHARED_HIT(14, 0, false)};
-    static const RushHit bash[] = {SHARED_HIT(52, 30, true), SHARED_HIT(47, 30, true)};
-    static const RushHit plunging[] = {SHARED_HIT(24, 0, false), SHARED_HIT(14, 0, false), SHARED_HIT(14, 0, false)};
+    if (state.imported) {
+        *count = 1;
+        static const RushHit scaling[] = {SHARED_HIT(14, 0, false)};
+        static const RushHit jumping[] = {SHARED_HIT(14, 0, false)};
+        static const RushHit bash[] = {SHARED_HIT(52, 30, true), SHARED_HIT(47, 30, true)};
+        static const RushHit plunging[] = {SHARED_HIT(24, 0, false), SHARED_HIT(14, 0, false), SHARED_HIT(14, 0, false)};
+        switch (state.stage) {
+        case RUSH_SCALING_SLASH: return scaling;
+        case RUSH_JUMPING_SLASH: return jumping;
+        case RUSH_FALLING_BASH: *count = 2; return bash;
+        case RUSH_PLUNGING_THRUST: *count = 3; return plunging;
+        default: break;
+        }
+    }
+    static const RushHit scaling[] = {SHARED_HIT(10, 0, true), SHARED_HIT(20, 0, true)};
+    static const RushHit jumping[] = {SHARED_HIT(15, 0, false)};
+    static const RushHit bash[] = {SHARED_HIT(69, 60, true)};
+    static const RushHit plunging[] = {SHARED_HIT(30, 0, false), SHARED_HIT(30, 0, false), SHARED_HIT(30, 0, false)};
     static const RushHit eject[] = {SHARED_HIT(45, 0, false)};
     static const RushHit eject_timed[] = {SHARED_HIT(70, 0, false)};
 #undef SHARED_HIT
@@ -85,13 +99,20 @@ const RushHit *rush_hits(RushState state, uint8_t *count)
     case RUSH_FIRST: *count = 3; return state.timed ? first_timed : first;
     case RUSH_SECOND: return state.timed ? second_timed : second;
     case RUSH_THRUST: return state.timed ? thrust_timed : thrust;
-    case RUSH_SCALING_SLASH: return scaling;
+    case RUSH_SCALING_SLASH: *count = 2; return scaling;
     case RUSH_JUMPING_SLASH: return jumping;
-    case RUSH_FALLING_BASH: *count = 2; return bash;
+    case RUSH_FALLING_BASH: return bash;
     case RUSH_PLUNGING_THRUST: *count = 3; return plunging;
     case RUSH_LATCH_AND_EJECT: return state.timed ? eject_timed : eject;
     default: *count = 0; return NULL;
     }
+}
+
+int rush_mount_points(RushStage stage)
+{
+    if (stage==RUSH_JUMPING_SLASH) return 30;
+    if (stage==RUSH_FALLING_BASH || stage==RUSH_PLUNGING_THRUST) return 0;
+    return -1; /* pass through */
 }
 
 RushMountRatio rush_mount_ratio(RushStage stage)

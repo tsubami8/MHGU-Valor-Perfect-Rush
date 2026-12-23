@@ -2,17 +2,18 @@
 
 英勇状态下后跳，松开 X+A，再单按 X 发动致命连击。看准红光按 X 接下一段，白色闪光与英勇太刀 GP 的「叮」声表示精准输入成功。最后一段直刺的 X、A 派生可独立选择。
 
-适用于 Windows 版 MHGU Recomp 0.21.2、Forge 2.0.0、MHGU 1.4.0。完整操作与三档动作值见[使用说明](stable/使用说明.md)。
+适用于 Windows 版 MHGU Recomp 0.23.5、Forge 2.0.0、MHGU 1.4.0。完整操作与三档动作值见[使用说明](stable/使用说明.md)。
 
-## v1.2.0 稳定版
+## v1.6.1 稳定版
 
-[下载 JR-1.2.0.zip](https://github.com/tsubami8/MHGU-Valor-Perfect-Rush/releases/download/v1.2.0/JR-1.2.0.zip) · [使用说明](stable/使用说明.md) · [插件源码](stable/source/)
+[下载 JR-1.6.1.zip](https://github.com/tsubami8/MHGU-Valor-Perfect-Rush/releases/download/v1.6.1/JR-1.6.1.zip) · [使用说明](stable/使用说明.md) · [插件源码](stable/source/) · [FF14 招式名适配](stable/tools/FF14.md)
 
-本版延续 v1.1.15 预览版的动作、判定和特效。各段攻击的残光跟随剑尖或盾臂，冰原 X 派生支持弱点吸附。安装原版扩展震动插件后，可以使用轻、中、重三档命中震动。
+- Forge 新增「升龙派生」。将「A 派生」设为「曙光」后，可选默认的 GU 原生升龙击，或保留 v1.2.0 动作、伤害与判定的「曙光移植」。
+- 加入剑舞 III 刃风。GU 原生模式离地后才接受空中输入，避免连按 A 误出下坠强锤。
+- 修复两种模式下坠突刺的举剑和反握下刺动作，强化 GU 原生模式的三段命中特效与音效。
+- 可选适配 FF14 风格伤害数字，显示 JR 中文招式名。
 
-退出游戏后将安装包里的「23-功能-勇片JR」解压到 `MHGURecomp/mods`。升级时合并覆盖现有 JR 目录，只启用一份。请保留同版插件和 ARC，无需更换原版扩展震动插件。
-
-在 `stable/source/` 目录使用 Zig 和 Python 运行 `py -3 build_native.py --ground-test --out valor_perfect_rush.nro` 可重新编译插件。配套 ARC 请从上方的安装包取得。
+下载 **JR-1.6.1.zip**，退出游戏后合并覆盖现用 JR 目录，只启用一份。**JR-FF14-1.6.1.zip** 为可选适配工具，需自备原版伤害数字插件和中文字体。
 
 ## 旧版 v1.1.5 构建与安装
 

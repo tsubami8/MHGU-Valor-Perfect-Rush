@@ -6,4 +6,5 @@
 RushProfile rush_selected_profile(void);
 RushBranches rush_selected_branches(void);
 
+bool rush_selected_port(void);
 #endif

@@ -117,7 +117,7 @@ int main(void)
         .pressed = RUSH_A, .window = RUSH_WINDOW_TIMED, .thrust_hit_confirmed = true
     }));
     assert(state.stage == RUSH_SCALING_SLASH);
-    hit_values(state, (unsigned[]){14}, 1);
+    hit_values(state, (unsigned[]){10,20}, 2);
     const RushState airborne = state;
 
     const struct {
@@ -125,24 +125,28 @@ int main(void)
         RushStage stage;
         unsigned hit_count;
         unsigned values[3];
-        unsigned mount_numerator, mount_denominator;
+        int mount;
     } followups[] = {
-        {RUSH_X, RUSH_JUMPING_SLASH, 1, {14}, 2, 3},
-        {RUSH_A, RUSH_FALLING_BASH, 2, {52, 47}, 1, 3},
-        {RUSH_X_AND_A, RUSH_PLUNGING_THRUST, 3, {24, 14, 14}, 1, 2}
+        {RUSH_X, RUSH_JUMPING_SLASH, 1, {15}, 30},
+        {RUSH_A, RUSH_FALLING_BASH, 1, {69}, 0},
+        {RUSH_X_AND_A, RUSH_PLUNGING_THRUST, 3, {30, 30, 30}, 0}
     };
     for (unsigned i = 0; i < sizeof followups / sizeof *followups; i++) {
         state = airborne;
         assert(rush_update(&state, (RushEvent){.pressed = followups[i].button, .window = RUSH_WINDOW_TIMED}));
         assert(state.stage == followups[i].stage);
         hit_values(state, followups[i].values, followups[i].hit_count);
-        RushMountRatio ratio = rush_mount_ratio(state.stage);
-        assert(ratio.numerator == followups[i].mount_numerator);
-        assert(ratio.denominator == followups[i].mount_denominator);
+        assert(rush_mount_points(state.stage)==followups[i].mount);
+        if (state.stage==RUSH_PLUNGING_THRUST) {
+            uint8_t n;
+            const RushHit *h=rush_hits(state,&n);
+            assert(n==3);
+            for(int j=0;j<3;j++) assert(h[j].motion_value[RUSH_GU]==20 && h[j].motion_value[RUSH_ICEBORNE]==30);
+        }
         if (state.stage == RUSH_FALLING_BASH) {
             uint8_t count;
             const RushHit *hits = rush_hits(state, &count);
-            assert(count == 2 && hits[0].stun == 30 && hits[1].stun == 30);
+            assert(count == 1 && hits[0].stun == 60 && hits[0].blunt && hits[0].motion_value[RUSH_GU]==46 && hits[0].motion_value[RUSH_ICEBORNE]==69);
         }
     }
     state = airborne;
@@ -162,6 +166,26 @@ int main(void)
                 assert(hits[i].motion_value[RUSH_ICEBORNE] == hits[i].motion_value[RUSH_SUNBREAK]);
         }
     }
+    for (int profile=0;profile<3;profile++) for (unsigned key=1;key<=3;key++) {
+        RushState s=reach_thrust(RUSH_WINDOW_TIMED,profile);
+        s.imported=true;
+        assert(rush_update(&s,(RushEvent){.pressed=RUSH_A,.thrust_hit_confirmed=true,.window=RUSH_WINDOW_TIMED}));
+        assert(s.imported && s.stage==RUSH_SCALING_SLASH);
+        hit_values(s,(unsigned[]){profile==RUSH_GU?9:14},1);
+        assert(rush_update(&s,(RushEvent){.pressed=key,.window=RUSH_WINDOW_TIMED}));
+        assert(s.imported && s.stage==RUSH_SCALING_SLASH+key);
+        unsigned values[][3]={{14},{52,47},{24,14,14}};
+        if(profile==RUSH_GU) for(unsigned j=0;j<key;j++) values[key-1][j]=(2*values[key-1][j]+1)/3;
+        hit_values(s,values[key-1],key);
+        uint8_t count;
+        const RushHit *h=rush_hits(s,&count);
+        for(unsigned j=0;j<count;j++) assert(h[j].stun==(key==2?30:0) && h[j].blunt==(key==2));
+        RushMountRatio r=rush_mount_ratio(s.stage);
+        assert(r.numerator==(key==1?2:1) && r.denominator==(key==3?2:3));
+        rush_start(&s,profile,(RushBranches){0});
+        assert(!s.imported);
+    }
+    puts("PASS imported hit counts, MV, stun, mounting and reset");
     check_thrust_branches();
     puts("PASS both profiles, all thrust settings, shared finishers, input timing and interruption");
 }

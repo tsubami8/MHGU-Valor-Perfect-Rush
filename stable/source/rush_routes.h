@@ -54,6 +54,7 @@ typedef struct {
     RushStage stage;
     RushProfile profile;
     RushBranches branches;
+    bool imported;
     bool timed;
     bool thrust_hit;
 } RushState;
@@ -84,4 +85,5 @@ bool rush_update(RushState *state, RushEvent event);
 const RushHit *rush_hits(RushState state, uint8_t *count);
 RushMountRatio rush_mount_ratio(RushStage stage);
 
+int rush_mount_points(RushStage stage);
 #endif

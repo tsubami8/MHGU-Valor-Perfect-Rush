@@ -21,6 +21,8 @@ static const char profile_file[] = "savedata:/valor_rush_profile.cfg";
 static const char branches_file[] = "savedata:/valor_rush_branches.cfg";
 static RushProfile selected = RUSH_ICEBORNE;
 static RushBranches branches = {RUSH_BRANCH_LEGACY, RUSH_BRANCH_LEGACY};
+static const char port_file[] = "savedata:/valor_rush_shoryu.cfg";
+static bool imported;
 static bool loaded, settings_error;
 
 static uint8_t read_setting(const char *path, uint8_t max)
@@ -42,6 +44,7 @@ static uint8_t read_setting(const char *path, uint8_t max)
 static void load_settings(void)
 {
     if (loaded || !forge_fs_mountSaveData()) return;
+    imported = read_setting(port_file, 1);
     selected = (RushProfile)read_setting(profile_file, RUSH_PROFILE_COUNT - 1);
     const uint8_t value = read_setting(branches_file, 8);
     branches = (RushBranches){(RushBranch)(value % 3), (RushBranch)(value / 3)};
@@ -59,6 +62,12 @@ RushBranches rush_selected_branches(void)
 {
     load_settings();
     return branches;
+}
+
+bool rush_selected_port(void)
+{
+    load_settings();
+    return imported;
 }
 
 static bool save_setting(const char *path, uint8_t value)
@@ -104,6 +113,12 @@ void forge_onImGuiRender(void)
         if (!settings_error)
             branches = next;
     }
+    choice = imported;
+    if (igCombo_Str("升龙派生##ValorRushShoryu", &choice, "GU原生\0曙光移植\0", -1)) {
+        settings_error = !save_setting(port_file, (uint8_t)choice);
+        if (!settings_error) imported = choice;
+    }
+    igTextUnformatted("A 派生选「曙光」时生效。动作、伤害和判定从下次连击起切换。", 0);
     if (settings_error) igTextUnformatted("致命连击设置读写失败，请重新选择。", 0);
     igTreePop();
 }
